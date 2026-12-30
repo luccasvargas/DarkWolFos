@@ -186,6 +186,7 @@ public class MainActivity extends Activity {
         String title = intent.getStringExtra("open_unitv_title");
         if (title == null || title.isEmpty()) return;
         String id = intent.hasExtra("open_unitv_id") ? intent.getStringExtra("open_unitv_id") : "";
+        String creator = intent.hasExtra("open_unitv_creator") ? intent.getStringExtra("open_unitv_creator") : "";
         boolean isSeries = intent.getBooleanExtra("open_unitv_series", false);
         String rel = intent.hasExtra("open_unitv_rel") ? intent.getStringExtra("open_unitv_rel") : "";
         double imdb = 0.0;
@@ -194,7 +195,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         intent.removeExtra("open_unitv_title");
         CinemaRepository.MediaItem item = new CinemaRepository.MediaItem(
-                id, title, "", new ArrayList<String>(), new ArrayList<String>(),
+                id, title, creator, new ArrayList<String>(), new ArrayList<String>(),
                 imdb, rel, "", "", "", isSeries, false, false, 0L);
         openItemInUnitv(item);
     }

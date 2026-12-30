@@ -142,6 +142,12 @@ public class UnitvAutoNavigator {
         int points = -1;
     }
 
+    private static class EnrichedPlan {
+        List<String> queries = new ArrayList<String>();
+        double effectiveImdb = 0.0;
+        String director = "";
+    }
+
     public static String findInstalledUnitvPackage(Context ctx) {
         return AppCatalog.findInstalledPackage(ctx, UNITV_PACKAGES, "unitv");
     }
@@ -187,13 +193,13 @@ public class UnitvAutoNavigator {
 
     private static String openInUnitvTurbo(final String pkg, final CinemaRepository.MediaItem item, final TraceLog log) throws Exception {
         final String cleanOrig = cleanSearchableTitle(item.title);
-        log.add("==== TURBO START '" + cleanOrig + "' id=" + item.id + " series=" + item.isSeries + " yr=" + item.yearInt + " imdb=" + item.imdbRating);
+        log.add("==== TURBO START '" + cleanOrig + "' id=" + item.id + " creator='" + item.creator + "' series=" + item.isSeries + " yr=" + item.yearInt + " imdb=" + item.imdbRating);
 
-        // 1. Dispara em paralelo a descoberta de titulos traduzidos PT-BR (Wikidata + iTunes BR + TVMaze)
-        Future<List<String>> candidatesFuture = LOOKUP_POOL.submit(new Callable<List<String>>() {
+        // 1. Dispara em paralelo a descoberta de titulos PT-BR <-> Original EN + IMDb via Diretor/Ano!
+        Future<EnrichedPlan> planFuture = LOOKUP_POOL.submit(new Callable<EnrichedPlan>() {
             @Override
-            public List<String> call() {
-                return resolveTitleCandidates(item);
+            public EnrichedPlan call() {
+                return resolveAndEnrichItem(item);
             }
         });
 
@@ -208,16 +214,19 @@ public class UnitvAutoNavigator {
             return "Nao foi possivel abrir a busca da UniTV. Tente novamente.";
         }
 
-        // Coleta candidatos PT-BR + Original (ja resolvidos enquanto a tela abria!)
-        List<String> queries;
+        // Coleta plano enriquecido (PT-BR + Original EN + Nota IMDb descoberta)
+        EnrichedPlan plan;
         try {
-            queries = candidatesFuture.get(2200, TimeUnit.MILLISECONDS);
+            plan = planFuture.get(2800, TimeUnit.MILLISECONDS);
         } catch (Exception e) {
-            queries = new ArrayList<String>();
-            if (!cleanOrig.isEmpty()) queries.add(cleanOrig);
+            plan = new EnrichedPlan();
+            plan.effectiveImdb = item.imdbRating;
+            plan.director = item.creator;
+            if (!cleanOrig.isEmpty()) plan.queries.add(cleanOrig);
         }
-        if (queries.isEmpty()) queries.add(item.title);
-        log.add("Candidatos resolvidos: " + queries);
+        if (plan.queries.isEmpty()) plan.queries.add(item.title);
+        List<String> queries = plan.queries;
+        log.add("Plano resolvido: queries=" + queries + " effectiveImdb=" + plan.effectiveImdb + " dir='" + plan.director + "'");
 
         // 3. Tenta os candidatos (normalmente acerta no 1o!)
         for (int qi = 0; qi < queries.size(); qi++) {
@@ -270,33 +279,30 @@ public class UnitvAutoNavigator {
                 continue;
             }
 
-            scoreCardsStrict(cards, item, queries);
+            scoreCardsStrict(cards, item, queries, plan.effectiveImdb);
             best = pickBest(cards);
-            for (int ci = 0; ci < Math.min(cards.size(), 5); ci++) {
+            for (int ci = 0; ci < Math.min(cards.size(), 6); ci++) {
                 Card c = cards.get(ci);
                 log.add("  card[" + ci + "] '" + c.name + "' score=" + c.score + " state=" + c.state + " -> pts=" + c.points);
             }
 
             if (best == null) {
-                // Se ha proximo candidato (ex: tentou PT-BR e vai tentar Original), continua o loop
                 if (qi + 1 < queries.size()) continue;
-                // Se esgotou candidatos e nenhum card atingiu pontuacao segura: NAO clica no filme errado!
                 log.add("SAFE STOP: nenhum card atingiu " + MIN_ACCEPT_POINTS + " pts -> mantendo resultados na tela");
                 return "Resultados abertos na UniTV — escolha a versao certa com OK!";
             }
 
-            // 4. Toca no card vencedor e confirma abertura imediata da VodDetailsActivity!
+            // 4. Toca no card vencedor e valida Ano/Diretor na VodDetailsActivity (rejeitando homonimo antigo como 1989 vs 2026!)
             List<Card> ordered = new ArrayList<Card>(cards);
             Collections.sort(ordered, new Comparator<Card>() {
                 @Override
                 public int compare(Card a, Card b) { return b.points - a.points; }
             });
 
-            // Se houver empate muito proximo entre 2 versoes diferentes e nota incerta, mas o 1o e muito forte (>=85), abre direto;
-            // se o melhor for ambiguo (<65) e o 2o estiver colado (diferenca <= 4 pts com outro nome), para na grade para nao errar!
             if (ordered.size() >= 2 && ordered.get(0).points < 72
                     && (ordered.get(0).points - ordered.get(1).points) <= 4
                     && !normalizeTitle(ordered.get(0).name).equals(normalizeTitle(ordered.get(1).name))) {
+                if (qi + 1 < queries.size()) continue;
                 log.add("SAFE STOP AMBIGUOUS: '" + ordered.get(0).name + "' (" + ordered.get(0).points
                         + ") vs '" + ordered.get(1).name + "' (" + ordered.get(1).points + ")");
                 return "Encontrei titulos parecidos — deixei na tela pra voce clicar no certo!";
@@ -306,16 +312,33 @@ public class UnitvAutoNavigator {
             for (Card c : ordered) {
                 if (c.points < MIN_ACCEPT_POINTS || tries >= 2) break;
                 tries++;
+                boolean rejectedByYear = false;
                 for (int attempt = 0; attempt < 2; attempt++) {
                     log.add("Tap card '" + c.name + "' pts=" + c.points + " try=" + attempt);
                     tapCard(c);
                     if (waitForActivity(pkg, ACT_DETAILS, 3800)) {
+                        if (!verifyDetailsYearAndDirector(item, plan, log)) {
+                            log.add("REJECTED homonym on VodDetailsActivity -> BACK to search!");
+                            execRoot("input keyevent 4");
+                            waitForActivity(pkg, ACT_SEARCH, 2500);
+                            sleep(350);
+                            rejectedByYear = true;
+                            break;
+                        }
                         log.add("SUCCESS VodDetailsActivity: " + c.name);
                         dismissGuidesAsync();
                         return "Aberto na UniTV: " + c.name;
                     }
                     if (!isAct(pkg, ACT_SEARCH)) {
                         if (waitForActivity(pkg, ACT_DETAILS, 2500)) {
+                            if (!verifyDetailsYearAndDirector(item, plan, log)) {
+                                log.add("REJECTED homonym on VodDetailsActivity (late) -> BACK!");
+                                execRoot("input keyevent 4");
+                                waitForActivity(pkg, ACT_SEARCH, 2500);
+                                sleep(350);
+                                rejectedByYear = true;
+                                break;
+                            }
                             log.add("SUCCESS VodDetailsActivity (late): " + c.name);
                             dismissGuidesAsync();
                             return "Aberto na UniTV: " + c.name;
@@ -323,6 +346,7 @@ public class UnitvAutoNavigator {
                         break;
                     }
                 }
+                if (rejectedByYear) continue;
             }
         }
 
@@ -460,7 +484,7 @@ public class UnitvAutoNavigator {
     private static final Pattern STATE_YEAR = Pattern.compile("\\b(19|20)\\d{2}\\b");
     private static final Pattern SEQUEL_NUM = Pattern.compile("\\b([2-9]|ii|iii|iv|v|vi|parte\\s*[2-9]|part\\s*[2-9])\\b");
 
-    private static void scoreCardsStrict(List<Card> cards, CinemaRepository.MediaItem item, List<String> candidates) {
+    private static void scoreCardsStrict(List<Card> cards, CinemaRepository.MediaItem item, List<String> candidates, double effectiveImdb) {
         List<String> normTargets = new ArrayList<String>();
         if (item.title != null && !item.title.isEmpty()) normTargets.add(normalizeTitle(item.title));
         if (candidates != null) {
@@ -484,7 +508,7 @@ public class UnitvAutoNavigator {
                 if (p > nameBest) nameBest = p;
             }
 
-            // Verifica overlap de nomes proprios / palavras raras (ex: "Cliff Booth" entre EN e PT!)
+            // Verifica overlap de 2+ nomes proprios / palavras raras (ex: "Cliff" + "Booth" entre EN e PT!)
             if (nameBest < 65) {
                 for (String target : normTargets) {
                     int tokPts = rareTokenOverlapScore(name, target);
@@ -493,8 +517,8 @@ public class UnitvAutoNavigator {
             }
 
             double cardScore = parseDoubleSafe(c.score);
-            boolean hasBothScores = item.imdbRating > 0.1 && cardScore > 0.1;
-            double scoreDiff = hasBothScores ? Math.abs(cardScore - item.imdbRating) : 99.0;
+            boolean hasBothScores = effectiveImdb > 0.1 && cardScore > 0.1;
+            double scoreDiff = hasBothScores ? Math.abs(cardScore - effectiveImdb) : 99.0;
 
             boolean seriesState = STATE_SERIES.matcher(c.state).find();
             boolean typeMatches = (item.isSeries == seriesState) || (!item.isSeries && !seriesState);
@@ -561,12 +585,15 @@ public class UnitvAutoNavigator {
                 || target.equals("o " + name) || target.equals("a " + name)) {
             return 96;
         }
+        int targetWords = countWords(target);
         if (name.startsWith(target + " ") || name.startsWith("o " + target + " ") || name.startsWith("a " + target + " ")) {
-            int extra = countWords(name) - countWords(target);
-            return Math.max(34, 58 - 7 * Math.max(0, extra));
+            // CRITICAL: A 1-word title like "Escorpiao" MUST NEVER match a 2-word title like "Escorpiao Vermelho" (1989)!
+            if (targetWords == 1) return 36;
+            int extra = countWords(name) - targetWords;
+            return Math.max(32, 54 - 8 * Math.max(0, extra));
         }
-        if (target.length() >= 6 && (name.contains(target) || (name.length() >= 6 && target.contains(name)))) {
-            return 48;
+        if (targetWords >= 2 && target.length() >= 8 && (name.contains(target) || (name.length() >= 8 && target.contains(name)))) {
+            return 44;
         }
         return -1;
     }
@@ -580,11 +607,9 @@ public class UnitvAutoNavigator {
         for (String w : tB) {
             if (tA.contains(w)) shared++;
         }
+        // Require at least 2 distinct significant words in common (e.g. "Cliff" + "Booth") — never 1 word!
         if (shared >= 2) {
             return 72 + Math.min(16, (shared - 2) * 6);
-        }
-        if (shared == 1 && tB.size() == 1 && tA.size() <= 2 && tB.get(0).length() >= 5) {
-            return 74;
         }
         return -1;
     }
@@ -653,9 +678,123 @@ public class UnitvAutoNavigator {
     // Resolucao Paralela de Titulo Oficial no Brasil (Wikidata pt-br + iTunes BR + TVMaze BR)
     // ---------------------------------------------------------------------------------------
 
-    private static List<String> resolveTitleCandidates(final CinemaRepository.MediaItem item) {
+    /**
+     * Post-open verification on VodDetailsActivity (`tvTime` year & `mTextDirector`):
+     * If UniTV opened a 1989 homonym (or wrong director) when the user requested a 2026 release, rejects immediately and backs out!
+     */
+    private static boolean verifyDetailsYearAndDirector(CinemaRepository.MediaItem item, EnrichedPlan plan, TraceLog log) {
+        if (item.yearInt <= 0 && (plan.director == null || plan.director.isEmpty())) return true;
+        try {
+            sleep(800);
+            List<UiNode> det = dumpOnce(true);
+            if (det == null) return true; // trailer video already playing -> trust strict card score
+            UiNode tvTime = findNode(det, "tvTime");
+            UiNode tvDir  = findNode(det, "mTextDirector");
+            String timeTxt = tvTime != null ? tvTime.text : "";
+            String dirTxt  = tvDir != null ? tvDir.text : "";
+            log.add("Details check: tvTime='" + timeTxt + "' mTextDirector='" + dirTxt + "'");
+
+            if (item.yearInt > 0 && !timeTxt.isEmpty()) {
+                Matcher ym = STATE_YEAR.matcher(timeTxt);
+                if (ym.find()) {
+                    int openedYear = parseIntSafe(ym.group(0));
+                    if (openedYear > 1900 && Math.abs(openedYear - item.yearInt) >= 3) {
+                        log.add("YEAR MISMATCH: wanted " + item.yearInt + " but details says " + openedYear);
+                        return false;
+                    }
+                }
+            }
+
+            if (!item.isSeries && plan.director != null && !plan.director.isEmpty()
+                    && !dirTxt.isEmpty() && !"no data".equalsIgnoreCase(dirTxt.trim())) {
+                String wantedDir = normalizeTitle(plan.director);
+                String actualDir = normalizeTitle(dirTxt);
+                if (wantedDir.length() >= 5 && actualDir.length() >= 5
+                        && !actualDir.contains(wantedDir) && !wantedDir.contains(actualDir)
+                        && longestCommonSubstr(wantedDir, actualDir) < 5) {
+                    log.add("DIRECTOR MISMATCH: wanted '" + plan.director + "' but details says '" + dirTxt + "'");
+                    return false;
+                }
+            }
+        } catch (Exception ignored) {}
+        return true;
+    }
+
+    private static int longestCommonSubstr(String a, String b) {
+        if (a == null || b == null) return 0;
+        int max = 0;
+        for (int i = 0; i < a.length(); i++) {
+            for (int j = 0; j < b.length(); j++) {
+                int k = 0;
+                while (i + k < a.length() && j + k < b.length() && a.charAt(i + k) == b.charAt(j + k)) {
+                    k++;
+                }
+                if (k > max) max = k;
+            }
+        }
+        return max;
+    }
+
+    private static EnrichedPlan resolveAndEnrichItem(final CinemaRepository.MediaItem item) {
+        final EnrichedPlan plan = new EnrichedPlan();
+        plan.effectiveImdb = item.imdbRating;
+        plan.director = item.creator != null ? item.creator.trim() : "";
+
         final LinkedHashSet<String> set = new LinkedHashSet<String>();
         final String cleanOrig = cleanSearchableTitle(item.title);
+        final String normOrig = normalizeTitle(cleanOrig);
+
+        // Reverse PT-BR -> Original English + real IMDb lookup via Cinemeta Director + Exact Year + Title root similarity!
+        if ((!item.isSeries) && (item.id == null || !item.id.startsWith("tt") || plan.effectiveImdb <= 0.05) && !plan.director.isEmpty()) {
+            try {
+                String encDir = URLEncoder.encode(plan.director, "UTF-8");
+                String sJson = httpGetFast("https://v3-cinemeta.strem.io/catalog/movie/top/search=" + encDir + ".json", 1600);
+                JSONArray metas = new JSONObject(sJson).optJSONArray("metas");
+                if (metas != null) {
+                    String normDir = normalizeTitle(plan.director);
+                    String bestEnName = "";
+                    double bestImdb = 0.0;
+                    int bestRank = -1;
+
+                    for (int i = 0; i < Math.min(metas.length(), 10); i++) {
+                        JSONObject m = metas.getJSONObject(i);
+                        String relInfo = m.optString("releaseInfo", m.optString("year", ""));
+                        Matcher ym = STATE_YEAR.matcher(relInfo);
+                        int yr = ym.find() ? parseIntSafe(ym.group(0)) : 0;
+                        if (item.yearInt > 0 && yr > 0 && Math.abs(item.yearInt - yr) > 1) continue;
+
+                        String candName = cleanSearchableTitle(m.optString("name", ""));
+                        int rank = 0;
+                        if (item.yearInt > 0 && yr == item.yearInt) rank += 60;
+                        else rank += 12;
+
+                        int lcs = longestCommonSubstr(normOrig.replace(" ", ""), normalizeTitle(candName).replace(" ", ""));
+                        if (lcs >= 4) rank += 45 + lcs * 3;
+                        if (rank <= bestRank) continue;
+
+                        String tt = m.optString("id", "");
+                        if (!tt.startsWith("tt")) continue;
+                        String mJson = httpGetFast("https://v3-cinemeta.strem.io/meta/movie/" + tt + ".json", 1400);
+                        JSONObject full = new JSONObject(mJson).optJSONObject("meta");
+                        if (full == null) continue;
+                        String dirs = normalizeTitle(String.valueOf(full.optJSONArray("director")));
+                        if (dirs.contains(normDir)) {
+                            bestRank = rank;
+                            bestEnName = cleanSearchableTitle(full.optString("name", ""));
+                            bestImdb = parseDoubleSafe(full.optString("imdbRating", ""));
+                        }
+                    }
+
+                    if (!bestEnName.isEmpty()) {
+                        if (bestImdb > 0.1 && plan.effectiveImdb <= 0.05) {
+                            plan.effectiveImdb = bestImdb;
+                        }
+                        if (!cleanOrig.isEmpty()) set.add(cleanOrig);
+                        set.add(bestEnName);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
 
         Future<String> wikidataPtBr = null;
         if (item.id != null && item.id.startsWith("tt")) {
@@ -692,7 +831,7 @@ public class UnitvAutoNavigator {
                         }
                     }
                 }
-            } else if (!item.isSeries) {
+            } else if (!item.isSeries && item.id != null && item.id.startsWith("tt")) {
                 String enc = URLEncoder.encode(cleanOrig, "UTF-8");
                 String js = httpGetFast("https://itunes.apple.com/search?term=" + enc + "&country=BR&media=movie&limit=4", 1400);
                 JSONArray res = new JSONObject(js).optJSONArray("results");
@@ -728,7 +867,8 @@ public class UnitvAutoNavigator {
         List<String> out = new ArrayList<String>(set);
         if (out.size() > MAX_QUERIES) out = new ArrayList<String>(out.subList(0, MAX_QUERIES));
         if (out.isEmpty() && item.title != null && !item.title.isEmpty()) out.add(item.title);
-        return out;
+        plan.queries = out;
+        return plan;
     }
 
     private static boolean isRealQueryText(String s) {
@@ -923,7 +1063,7 @@ public class UnitvAutoNavigator {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setConnectTimeout(timeoutMs);
         conn.setReadTimeout(timeoutMs);
-        conn.setRequestProperty("User-Agent", "DarkWolFos/3.6 (https://github.com/luccasvargas/DarkWolFos)");
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9; DarkWolFos/3.7; +https://github.com/luccasvargas/DarkWolFos)");
         BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
         StringBuilder sb = new StringBuilder();
         String line;
