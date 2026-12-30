@@ -8,6 +8,7 @@ import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 
@@ -20,12 +21,14 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * DarkWolFos v3.0 Catalog:
- * - Free user-editable Favorites bar (add/remove/reorder any number of apps, using REAL official banners/icons!)
+ * DarkWolFos v3.1 Catalog:
+ * - Strictly capped 5-slot Favorites bar (MAX_FAVORITES = 5) so cards NEVER overflow or clip off-screen!
  * - Clean All Apps grid filtering out ROM clutter
  * - Rich visual App Store with 14 curated apps + crisp logos + 2-click Root installation
  */
 public class AppCatalog {
+
+    public static final int MAX_FAVORITES = 5;
 
     private static final String PREFS = "darkwolf_dock_prefs";
     private static final String KEY_FAVS_LIST = "favorites_list_v3";
@@ -196,7 +199,7 @@ public class AppCatalog {
         }
     }
 
-    // --- Free Dynamic Favorites List (User adds/removes/reorders freely!) ---
+    // --- Strictly Capped 5-Slot Favorites Bar (Never overflows off-screen!) ---
     public static List<String> getFavorites(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         PackageManager pm = ctx.getPackageManager();
@@ -206,11 +209,11 @@ public class AppCatalog {
                     {"com.teamsmart.videomanager.tv", "com.liskovsoft.smarttubetv.beta", "org.smarttube.stable"},
                     {"com.unitv.tv", "com.unitv.app", "com.uvtv.app", "com.unitvnet.tv"},
                     {"com.netflix.mediaclient", "com.netflix.ninja"},
-                    {"com.stremio.one", "com.lagradost.cloudstream3"},
-                    {"com.wbd.stream", "com.amazon.amazonvideo.livingroom", "com.apple.atve.androidtv.appletv"},
-                    {"com.android.vending", "cm.aptoidetv.pt"}
+                    {"com.amazon.amazonvideo.livingroom", "com.wbd.stream", "com.apple.atve.androidtv.appletv"},
+                    {"com.stremio.one", "com.lagradost.cloudstream3", "com.android.vending"}
             };
             for (String[] group : seeds) {
+                if (defaults.size() >= MAX_FAVORITES) break;
                 String f = findInstalledPackage(ctx, group, null);
                 if (f != null && !defaults.contains(f)) defaults.add(f);
             }
@@ -221,7 +224,7 @@ public class AppCatalog {
         List<String> res = new ArrayList<String>();
         try {
             JSONArray arr = new JSONArray(sp.getString(KEY_FAVS_LIST, "[]"));
-            for (int i = 0; i < arr.length(); i++) {
+            for (int i = 0; i < arr.length() && res.size() < MAX_FAVORITES; i++) {
                 String pkg = arr.optString(i, "");
                 if (!pkg.isEmpty() && isPackageLaunchable(pm, pkg) && !res.contains(pkg)) {
                     res.add(pkg);
@@ -233,17 +236,30 @@ public class AppCatalog {
 
     public static void saveFavorites(Context ctx, List<String> pkgs) {
         JSONArray arr = new JSONArray();
-        for (String p : pkgs) arr.put(p);
+        int limit = Math.min(pkgs.size(), MAX_FAVORITES);
+        for (int i = 0; i < limit; i++) arr.put(pkgs.get(i));
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putString(KEY_FAVS_LIST, arr.toString()).apply();
     }
 
-    public static void addFavorite(Context ctx, String pkg) {
+    public static boolean addFavorite(Context ctx, String pkg) {
         List<String> favs = getFavorites(ctx);
-        if (!favs.contains(pkg)) {
-            favs.add(pkg);
-            saveFavorites(ctx, favs);
+        if (favs.contains(pkg)) return true;
+        if (favs.size() >= MAX_FAVORITES) return false;
+        favs.add(pkg);
+        saveFavorites(ctx, favs);
+        return true;
+    }
+
+    public static void replaceFavoriteAt(Context ctx, int slotIndex, String newPkg) {
+        List<String> favs = getFavorites(ctx);
+        favs.remove(newPkg);
+        if (slotIndex >= 0 && slotIndex < favs.size()) {
+            favs.set(slotIndex, newPkg);
+        } else if (favs.size() < MAX_FAVORITES) {
+            favs.add(newPkg);
         }
+        saveFavorites(ctx, favs);
     }
 
     public static void removeFavorite(Context ctx, String pkg) {
@@ -298,126 +314,120 @@ public class AppCatalog {
         }
     }
 
-    // --- ROM Junk Filter ---
-    private static final String[] SYSTEM_CLUTTER_LABELS = {
-            "aerial views", "airreceiver", "alpha backup", "amplificador de som",
-            "android tv remote", "configurações", "configuracoes", "settings",
-            "kinotrend", "fmplay", "leankeyboard", "limpeza de memória", "limpeza de memoria",
-            "media center", "menu de energia", "torrserve", "galeria"
-    };
-
-    private static final String[] SYSTEM_CLUTTER_PKGS = {
-            "com.android.tv.settings", "com.android.settings", "com.neyrisch.leankeyboard",
-            "ru.kinotrend", "com.fmplay", "ru.yourok.torrserve", "com.softmedia.receiver",
-            "com.unnologic.aerialviews", "ru.yandex", "com.google.android.tv.remote.service"
-    };
-
-    public static void hidePackage(Context ctx, String pkg) {
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        Set<String> set = new HashSet<String>(sp.getStringSet(KEY_HIDDEN, new HashSet<String>()));
-        set.add(pkg);
-        sp.edit().putStringSet(KEY_HIDDEN, set).apply();
+    public static boolean isPackageLaunchable(PackageManager pm, String pkg) {
+        if (pkg == null || pkg.isEmpty()) return false;
+        return pm.getLaunchIntentForPackage(pkg) != null || pm.getLeanbackLaunchIntentForPackage(pkg) != null;
     }
 
-    public static void clearHiddenPackages(Context ctx) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().remove(KEY_HIDDEN).putBoolean("show_all_clutter", true).apply();
-    }
-
-    public static List<ResolveInfo> getCleanLaunchableApps(Context ctx, boolean includeHiddenForPicker) {
-        PackageManager pm = ctx.getPackageManager();
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        Set<String> userHidden = sp.getStringSet(KEY_HIDDEN, new HashSet<String>());
-        boolean showClutter = sp.getBoolean("show_all_clutter", false);
-
-        List<ResolveInfo> all = getAllRawLaunchableApps(ctx);
-        if (includeHiddenForPicker) return all;
-
-        List<ResolveInfo> clean = new ArrayList<ResolveInfo>();
-        for (ResolveInfo ri : all) {
-            String pkg = ri.activityInfo.packageName;
-            if (userHidden.contains(pkg)) continue;
-            if (!showClutter) {
-                String lbl = ri.loadLabel(pm).toString().toLowerCase(Locale.US);
-                String pkgLow = pkg.toLowerCase(Locale.US);
-                boolean junk = false;
-                for (String s : SYSTEM_CLUTTER_LABELS) if (lbl.contains(s)) { junk = true; break; }
-                if (!junk) for (String p : SYSTEM_CLUTTER_PKGS) if (pkgLow.contains(p)) { junk = true; break; }
-                if (junk) continue;
-            }
-            clean.add(ri);
-        }
-        return clean;
-    }
-
-    public static List<ResolveInfo> getAllRawLaunchableApps(Context ctx) {
-        PackageManager pm = ctx.getPackageManager();
-        List<ResolveInfo> result = new ArrayList<ResolveInfo>();
-        HashSet<String> seen = new HashSet<String>();
-        seen.add(ctx.getPackageName());
-
-        Intent leanback = new Intent(Intent.ACTION_MAIN);
-        leanback.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-        List<ResolveInfo> tvApps = pm.queryIntentActivities(leanback, 0);
-        if (tvApps != null) {
-            for (ResolveInfo ri : tvApps) {
-                if (ri.activityInfo != null && seen.add(ri.activityInfo.packageName)) result.add(ri);
-            }
-        }
-
-        Intent std = new Intent(Intent.ACTION_MAIN);
-        std.addCategory(Intent.CATEGORY_LAUNCHER);
-        List<ResolveInfo> normalApps = pm.queryIntentActivities(std, 0);
-        if (normalApps != null) {
-            for (ResolveInfo ri : normalApps) {
-                if (ri.activityInfo != null && seen.add(ri.activityInfo.packageName)) result.add(ri);
-            }
-        }
-
-        Collections.sort(result, new Comparator<ResolveInfo>() {
-            @Override
-            public int compare(ResolveInfo a, ResolveInfo b) {
-                return a.loadLabel(pm).toString().compareToIgnoreCase(b.loadLabel(pm).toString());
-            }
-        });
-        return result;
-    }
-
-    public static String findInstalledPackage(Context ctx, String[] candidates, String nameHint) {
+    public static String findInstalledPackage(Context ctx, String[] candidates, String fuzzyKeyword) {
         PackageManager pm = ctx.getPackageManager();
         if (candidates != null) {
             for (String pkg : candidates) {
                 if (isPackageLaunchable(pm, pkg)) return pkg;
             }
         }
-        if (nameHint != null && !nameHint.isEmpty()) {
-            String target = nameHint.toLowerCase(Locale.US);
-            for (ApplicationInfo ai : pm.getInstalledApplications(0)) {
+        if (fuzzyKeyword != null && !fuzzyKeyword.isEmpty()) {
+            String kw = fuzzyKeyword.toLowerCase(Locale.US);
+            List<ApplicationInfo> all = pm.getInstalledApplications(0);
+            for (ApplicationInfo ai : all) {
                 if (ai.packageName.equals(ctx.getPackageName())) continue;
-                CharSequence lbl = pm.getApplicationLabel(ai);
-                if (lbl != null && lbl.toString().toLowerCase(Locale.US).contains(target)) {
-                    if (isPackageLaunchable(pm, ai.packageName)) return ai.packageName;
+                String lbl = pm.getApplicationLabel(ai) != null
+                        ? pm.getApplicationLabel(ai).toString().toLowerCase(Locale.US) : "";
+                if ((ai.packageName.toLowerCase(Locale.US).contains(kw) || lbl.contains(kw))
+                        && isPackageLaunchable(pm, ai.packageName)) {
+                    return ai.packageName;
                 }
             }
         }
         return null;
     }
 
-    public static boolean isPackageLaunchable(PackageManager pm, String pkg) {
-        try { if (pm.getLeanbackLaunchIntentForPackage(pkg) != null) return true; } catch (Throwable ignored) {}
-        try { return pm.getLaunchIntentForPackage(pkg) != null; } catch (Throwable ignored) { return false; }
-    }
-
     public static boolean launchPackage(Context ctx, String pkg) {
         PackageManager pm = ctx.getPackageManager();
-        Intent intent = null;
-        try { intent = pm.getLeanbackLaunchIntentForPackage(pkg); } catch (Throwable ignored) {}
+        Intent intent = pm.getLeanbackLaunchIntentForPackage(pkg);
         if (intent == null) intent = pm.getLaunchIntentForPackage(pkg);
         if (intent != null) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(intent);
             return true;
         }
+        Toast.makeText(ctx, "Nao foi possivel iniciar " + pkg, Toast.LENGTH_SHORT).show();
         return false;
+    }
+
+    public static void hidePackage(Context ctx, String pkg) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Set<String> cur = new HashSet<String>(sp.getStringSet(KEY_HIDDEN, new HashSet<String>()));
+        cur.add(pkg);
+        sp.edit().putStringSet(KEY_HIDDEN, cur).apply();
+    }
+
+    public static void clearHiddenPackages(Context ctx) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_HIDDEN).apply();
+    }
+
+    public static List<ResolveInfo> getCleanLaunchableApps(Context ctx, boolean includeSettingsAndTools) {
+        final PackageManager pm = ctx.getPackageManager();
+        Set<String> hidden = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getStringSet(KEY_HIDDEN, new HashSet<String>());
+
+        List<ResolveInfo> combined = new ArrayList<ResolveInfo>();
+        Set<String> seen = new HashSet<String>();
+        seen.add(ctx.getPackageName());
+
+        String[] junkSubstringPkgs = {
+                "kinotrend", "fmplay", "torrserve", "airreceiver", "aerialviews",
+                "alphabackup", "leankeyboard", "inputmethod", "tvlauncher",
+                "leanbacklauncher", "provision", "documentsui", "traceur",
+                "bluetooth", "captiveportal", "webview", "packageinstaller"
+        };
+        String[] junkLabels = {
+                "kinotrend", "fmplay", "torrserve", "airreceiver", "aerial views",
+                "alpha backup", "leankeyboard", "amplificador de som", "limpeza de mem",
+                "menu de energia", "android tv remote", "galeria", "calend"
+        };
+
+        Intent lb = new Intent(Intent.ACTION_MAIN);
+        lb.addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
+        List<ResolveInfo> lbList = pm.queryIntentActivities(lb, 0);
+        if (lbList != null) {
+            for (ResolveInfo ri : lbList) {
+                String pkg = ri.activityInfo.packageName;
+                if (seen.add(pkg) && !hidden.contains(pkg)) combined.add(ri);
+            }
+        }
+
+        Intent main = new Intent(Intent.ACTION_MAIN);
+        main.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> mList = pm.queryIntentActivities(main, 0);
+        if (mList != null) {
+            for (ResolveInfo ri : mList) {
+                String pkg = ri.activityInfo.packageName;
+                if (seen.add(pkg) && !hidden.contains(pkg)) combined.add(ri);
+            }
+        }
+
+        List<ResolveInfo> clean = new ArrayList<ResolveInfo>();
+        for (ResolveInfo ri : combined) {
+            String pkg = ri.activityInfo.packageName.toLowerCase(Locale.US);
+            String lbl = ri.loadLabel(pm) != null ? ri.loadLabel(pm).toString().toLowerCase(Locale.US) : "";
+
+            if (!includeSettingsAndTools) {
+                if (pkg.equals("com.android.tv.settings") || pkg.equals("com.android.settings")) continue;
+                boolean junk = false;
+                for (String j : junkSubstringPkgs) if (pkg.contains(j)) { junk = true; break; }
+                if (!junk) for (String j : junkLabels) if (lbl.contains(j)) { junk = true; break; }
+                if (junk) continue;
+            }
+            clean.add(ri);
+        }
+
+        Collections.sort(clean, new Comparator<ResolveInfo>() {
+            @Override
+            public int compare(ResolveInfo a, ResolveInfo b) {
+                return a.loadLabel(pm).toString().compareToIgnoreCase(b.loadLabel(pm).toString());
+            }
+        });
+        return clean;
     }
 }

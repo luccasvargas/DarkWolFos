@@ -17,43 +17,140 @@ import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
- * DarkWolFos Cinema catalog engine (v3.0 Offline-First + Auto-Retry).
- * Persists last fetched catalog in SharedPreferences so movies appear instantly right after boot
- * even while Wi-Fi is still connecting, and automatically refreshes in background.
+ * DarkWolFos Cinema Engine v3.1:
+ * - Parallel multi-provider catalog (Apple TV+, Netflix, Prime Video, Max, Disney+, Cinema Top)
+ * - Real IMDb Ratings (0.0 - 10.0)
+ * - Movies vs Series vs Kids separation
+ * - Strict Anti-Animation & Anti-Japanese-Anime detector ("Sem Desenhos / Animes")
+ * - Multi-select combinable filter engine (Platforms x Genres x Min IMDb x Exclude Animation)
+ * - Persistent Favorites & "Vistos por Ultimo na UniTV" watch history
  */
 public class CinemaRepository {
+
+    public static final String PLAT_APPLE   = "Apple TV+";
+    public static final String PLAT_NETFLIX = "Netflix";
+    public static final String PLAT_PRIME   = "Prime Video";
+    public static final String PLAT_MAX     = "Max";
+    public static final String PLAT_DISNEY  = "Disney+";
+    public static final String PLAT_CINEMA  = "Cinema";
+
+    public static final String[] ALL_PLATFORMS = {
+            PLAT_APPLE, PLAT_NETFLIX, PLAT_PRIME, PLAT_MAX, PLAT_DISNEY
+    };
+
+    public static final String[] ALL_GENRES_PT = {
+            "Suspense", "Drama", "Ficcao Cientifica", "Acao", "Terror",
+            "Comedia", "Policial", "Aventura", "Romance", "Fantasia", "Documentario"
+    };
+
+    public static final int MODE_MOVIES    = 0;
+    public static final int MODE_SERIES    = 1;
+    public static final int MODE_KIDS      = 2;
+    public static final int MODE_FAVORITES = 3;
+
+    public static class FilterQuery {
+        public int categoryMode = MODE_MOVIES;
+        public boolean excludeAnimationAndAnime = true;
+        public boolean sortByImdb = false; // false = Mais Atuais, true = Maior Nota IMDb
+        public boolean requireAllGenres = false; // false = qualquer estilo marcado, true = todos marcados juntos
+        public double minImdb = 0.0;
+        public final Set<String> selectedPlatforms = new HashSet<String>();
+        public final Set<String> selectedGenres = new HashSet<String>();
+
+        public int countActiveCustomFilters() {
+            int c = 0;
+            if (!selectedPlatforms.isEmpty()) c += selectedPlatforms.size();
+            if (!selectedGenres.isEmpty()) c += selectedGenres.size();
+            if (minImdb > 0.0) c++;
+            if (sortByImdb) c++;
+            return c;
+        }
+
+        public void resetCustomFilters() {
+            selectedPlatforms.clear();
+            selectedGenres.clear();
+            minImdb = 0.0;
+            sortByImdb = false;
+            requireAllGenres = false;
+            if (categoryMode != MODE_KIDS) {
+                excludeAnimationAndAnime = true;
+            }
+        }
+    }
 
     public static class MediaItem {
         public final String id;
         public final String title;
         public final String creator;
-        public final String genre;
+        public final List<String> genresPt;
+        public final String genreDisplay;
+        public final List<String> platforms;
+        public final double imdbRating;
+        public final String imdbText;
         public final String releaseDate;
         public final String year;
+        public final int yearInt;
+        public final String country;
         public final String summary;
         public final String posterUrl;
         public final boolean isSeries;
+        public final boolean isAnimatedOrAnime;
+        public final boolean isKidsContent;
+        public long lastWatchedAt;
 
-        public MediaItem(String id, String title, String creator, String genre,
-                         String releaseDate, String summary, String posterUrl, boolean isSeries) {
+        public MediaItem(String id, String title, String creator, List<String> genresPt,
+                         List<String> platforms, double imdbRating, String releaseDate,
+                         String country, String summary, String posterUrl,
+                         boolean isSeries, boolean isAnimatedOrAnime, boolean isKidsContent,
+                         long lastWatchedAt) {
             this.id = id != null ? id : "";
             this.title = title != null ? title : "";
             this.creator = creator != null ? creator : "";
-            this.genre = genre != null ? genre : "Filme";
+            this.genresPt = genresPt != null ? genresPt : new ArrayList<String>();
+            this.platforms = platforms != null ? platforms : new ArrayList<String>();
+            this.imdbRating = imdbRating;
+            this.imdbText = imdbRating > 0.05 ? String.format(Locale.US, "%.1f", imdbRating) : "";
             this.releaseDate = releaseDate != null ? releaseDate : "";
-            this.year = this.releaseDate.length() >= 4 ? this.releaseDate.substring(0, 4) : "";
+            this.year = extractFourDigitYear(this.releaseDate);
+            this.yearInt = parseYearSafe(this.year);
+            this.country = country != null ? country : "";
             this.summary = summary != null ? summary : "";
             this.posterUrl = posterUrl != null ? posterUrl : "";
             this.isSeries = isSeries;
+            this.isAnimatedOrAnime = isAnimatedOrAnime;
+            this.isKidsContent = isKidsContent;
+            this.lastWatchedAt = lastWatchedAt;
+
+            if (this.genresPt.isEmpty()) {
+                this.genreDisplay = isSeries ? "Serie" : "Filme";
+            } else if (this.genresPt.size() == 1) {
+                this.genreDisplay = this.genresPt.get(0);
+            } else {
+                this.genreDisplay = this.genresPt.get(0) + " • " + this.genresPt.get(1);
+            }
+        }
+
+        public String getPrimaryPlatform() {
+            return platforms.isEmpty() ? "" : platforms.get(0);
         }
     }
 
@@ -68,42 +165,56 @@ public class CinemaRepository {
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final String PREFS = "darkwolf_cinema_prefs";
-    private static final String KEY_FAVS = "watchlist_json";
-    private static final String KEY_CACHE = "releases_offline_cache_v3";
+    private static final String KEY_FAVS = "favorites_cinema_v31";
+    private static final String KEY_HISTORY = "unitv_history_v31";
+    private static final String KEY_CACHE = "catalog_multi_cache_v31";
 
-    private static List<MediaItem> cachedMovies = null;
+    private static final String STREAM_ADDON = "https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/catalog/";
+    private static final String CINEMETA = "https://v3-cinemeta.strem.io";
+
+    private static List<MediaItem> cachedCatalog = null;
     private static volatile boolean isFetching = false;
 
-    private static final LruCache<String, Bitmap> IMG_CACHE = new LruCache<String, Bitmap>(28 * 1024) {
+    private static final LruCache<String, Bitmap> IMG_CACHE = new LruCache<String, Bitmap>(32 * 1024) {
         @Override
         protected int sizeOf(String key, Bitmap value) {
             return value.getByteCount() / 1024;
         }
     };
 
-    public static void loadTopReleases(final Context ctx, final boolean forceNetwork, final CatalogCallback cb) {
-        // 1. Hydrate from disk cache if memory cache is empty
-        if (cachedMovies == null || cachedMovies.isEmpty()) {
-            List<MediaItem> disk = readJsonList(ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CACHE, "[]"));
-            if (!disk.isEmpty()) {
-                cachedMovies = disk;
+    private static class SourceSpec {
+        final String url;
+        final String platform;
+        final boolean isSeries;
+        final boolean isItunesBr;
+
+        SourceSpec(String url, String platform, boolean isSeries, boolean isItunesBr) {
+            this.url = url;
+            this.platform = platform;
+            this.isSeries = isSeries;
+            this.isItunesBr = isItunesBr;
+        }
+    }
+
+    public static List<MediaItem> getCachedCatalogSnapshot(Context ctx) {
+        if (cachedCatalog == null || cachedCatalog.isEmpty()) {
+            String raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_CACHE, "[]");
+            List<MediaItem> disk = readJsonList(raw);
+            if (!disk.isEmpty()) cachedCatalog = disk;
+        }
+        return cachedCatalog != null ? new ArrayList<MediaItem>(cachedCatalog) : new ArrayList<MediaItem>();
+    }
+
+    public static void loadFullCatalog(final Context ctx, final boolean forceNetwork, final CatalogCallback cb) {
+        List<MediaItem> initial = getCachedCatalogSnapshot(ctx);
+        if (!initial.isEmpty()) {
+            final List<MediaItem> snap = new ArrayList<MediaItem>(initial);
+            MAIN.post(new Runnable() {
+                @Override public void run() { cb.onLoaded(snap); }
+            });
+            if (!forceNetwork && initial.size() > 120) {
+                return;
             }
-        }
-
-        // Deliver cached items immediately so UI is NEVER stuck on "Carregando..."
-        if (!forceNetwork && cachedMovies != null && !cachedMovies.isEmpty()) {
-            final List<MediaItem> snap = new ArrayList<MediaItem>(cachedMovies);
-            MAIN.post(new Runnable() {
-                @Override public void run() { cb.onLoaded(snap); }
-            });
-            return;
-        }
-
-        if (cachedMovies != null && !cachedMovies.isEmpty()) {
-            final List<MediaItem> snap = new ArrayList<MediaItem>(cachedMovies);
-            MAIN.post(new Runnable() {
-                @Override public void run() { cb.onLoaded(snap); }
-            });
         }
 
         if (isFetching) return;
@@ -112,72 +223,95 @@ public class CinemaRepository {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                ExecutorService pool = Executors.newFixedThreadPool(6);
                 try {
-                    String json = httpGet("https://itunes.apple.com/br/rss/topmovies/limit=45/json");
-                    JSONObject root = new JSONObject(json);
-                    JSONObject feed = root.optJSONObject("feed");
-                    JSONArray entries = feed != null ? feed.optJSONArray("entry") : null;
-                    final List<MediaItem> items = new ArrayList<MediaItem>();
-                    if (entries != null) {
-                        for (int i = 0; i < entries.length(); i++) {
-                            JSONObject e = entries.getJSONObject(i);
-                            String title = optLabel(e, "im:name");
-                            String artist = optLabel(e, "im:artist");
-                            String summary = optLabel(e, "summary");
-                            String rel = optLabel(e, "im:releaseDate");
-                            if (rel.length() >= 10) rel = rel.substring(0, 10);
+                    SourceSpec[] specs = new SourceSpec[]{
+                            new SourceSpec(STREAM_ADDON + "movie/atp.json", PLAT_APPLE, false, false),
+                            new SourceSpec(STREAM_ADDON + "series/atp.json", PLAT_APPLE, true, false),
+                            new SourceSpec(STREAM_ADDON + "movie/nfx.json", PLAT_NETFLIX, false, false),
+                            new SourceSpec(STREAM_ADDON + "series/nfx.json", PLAT_NETFLIX, true, false),
+                            new SourceSpec(STREAM_ADDON + "movie/amp.json", PLAT_PRIME, false, false),
+                            new SourceSpec(STREAM_ADDON + "series/amp.json", PLAT_PRIME, true, false),
+                            new SourceSpec(STREAM_ADDON + "movie/hbm.json", PLAT_MAX, false, false),
+                            new SourceSpec(STREAM_ADDON + "series/hbm.json", PLAT_MAX, true, false),
+                            new SourceSpec(STREAM_ADDON + "movie/dnp.json", PLAT_DISNEY, false, false),
+                            new SourceSpec(STREAM_ADDON + "series/dnp.json", PLAT_DISNEY, true, false),
+                            new SourceSpec(CINEMETA + "/catalog/movie/top.json", PLAT_CINEMA, false, false),
+                            new SourceSpec(CINEMETA + "/catalog/series/top.json", PLAT_CINEMA, true, false),
+                            new SourceSpec(CINEMETA + "/catalog/movie/year/genre=2025.json", PLAT_CINEMA, false, false),
+                            new SourceSpec("https://itunes.apple.com/br/rss/topmovies/limit=45/json", PLAT_CINEMA, false, true)
+                    };
 
-                            String genre = "Filme";
-                            JSONObject cat = e.optJSONObject("category");
-                            if (cat != null && cat.optJSONObject("attributes") != null) {
-                                genre = cat.optJSONObject("attributes").optString("label", "Filme");
+                    List<Future<List<MediaItem>>> futures = new ArrayList<Future<List<MediaItem>>>();
+                    for (final SourceSpec spec : specs) {
+                        futures.add(pool.submit(new Callable<List<MediaItem>>() {
+                            @Override
+                            public List<MediaItem> call() {
+                                try {
+                                    String raw = httpGet(spec.url);
+                                    if (spec.isItunesBr) return parseItunesBrFeed(raw);
+                                    return parseStremioMetas(raw, spec.platform, spec.isSeries);
+                                } catch (Exception e) {
+                                    return Collections.emptyList();
+                                }
                             }
+                        }));
+                    }
 
-                            String id = "m_" + i + "_" + title.hashCode();
-                            JSONObject idObj = e.optJSONObject("id");
-                            if (idObj != null && idObj.optJSONObject("attributes") != null) {
-                                id = idObj.optJSONObject("attributes").optString("im:id", id);
-                            }
+                    pool.shutdown();
+                    pool.awaitTermination(22, TimeUnit.SECONDS);
 
-                            String poster = "";
-                            JSONArray imgs = e.optJSONArray("im:image");
-                            if (imgs != null && imgs.length() > 0) {
-                                poster = imgs.getJSONObject(imgs.length() - 1).optString("label", "");
-                                poster = poster.replace("115x170bb", "400x600bb")
-                                               .replace("113x170bb", "400x600bb")
-                                               .replace("170x170bb", "400x600bb");
-                            }
-                            if (!title.isEmpty()) {
-                                items.add(new MediaItem(id, title, artist, genre, rel, summary, poster, false));
+                    Map<String, MediaItem> merged = new LinkedHashMap<String, MediaItem>();
+                    for (Future<List<MediaItem>> f : futures) {
+                        if (!f.isDone()) continue;
+                        List<MediaItem> chunk;
+                        try { chunk = f.get(100, TimeUnit.MILLISECONDS); }
+                        catch (Exception e) { continue; }
+                        for (MediaItem item : chunk) {
+                            String key = (item.isSeries ? "S:" : "M:") + (item.id.startsWith("tt") ? item.id : item.title.toLowerCase(Locale.US));
+                            MediaItem prev = merged.get(key);
+                            if (prev == null) {
+                                merged.put(key, item);
+                            } else {
+                                mergeInto(prev, item);
                             }
                         }
                     }
 
-                    Collections.sort(items, new Comparator<MediaItem>() {
-                        @Override
-                        public int compare(MediaItem a, MediaItem b) {
-                            return b.releaseDate.compareTo(a.releaseDate);
-                        }
-                    });
+                    final List<MediaItem> finalItems = new ArrayList<MediaItem>(merged.values());
+                    sortByMostRecentReleasedFirst(finalItems);
 
-                    if (!items.isEmpty()) {
-                        cachedMovies = items;
+                    if (!finalItems.isEmpty()) {
+                        cachedCatalog = finalItems;
+                        // Persist compact cache (cap at 650 items so SharedPreferences stays fast & light)
+                        List<MediaItem> toDisk = finalItems.size() > 650 ? finalItems.subList(0, 650) : finalItems;
                         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                                .edit().putString(KEY_CACHE, writeJsonList(items)).apply();
+                                .edit().putString(KEY_CACHE, writeJsonList(toDisk)).apply();
                     }
-                    isFetching = false;
-                    MAIN.post(new Runnable() {
-                        @Override public void run() { cb.onLoaded(new ArrayList<MediaItem>(items)); }
-                    });
-                } catch (final Exception ex) {
+
                     isFetching = false;
                     MAIN.post(new Runnable() {
                         @Override
                         public void run() {
-                            if (cachedMovies != null && !cachedMovies.isEmpty()) {
-                                cb.onLoaded(new ArrayList<MediaItem>(cachedMovies));
+                            if (!finalItems.isEmpty()) {
+                                cb.onLoaded(finalItems);
+                            } else if (cachedCatalog != null && !cachedCatalog.isEmpty()) {
+                                cb.onLoaded(new ArrayList<MediaItem>(cachedCatalog));
                             } else {
-                                cb.onError("Conecte ao Wi-Fi e clique em Atualizar Catalogo (" + ex.getClass().getSimpleName() + ")");
+                                cb.onError("Sem conexao com o catalogo. Verifique o Wi-Fi no topo da tela.");
+                            }
+                        }
+                    });
+                } catch (final Exception ex) {
+                    pool.shutdownNow();
+                    isFetching = false;
+                    MAIN.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (cachedCatalog != null && !cachedCatalog.isEmpty()) {
+                                cb.onLoaded(new ArrayList<MediaItem>(cachedCatalog));
+                            } else {
+                                cb.onError("Conecte ao Wi-Fi para carregar os filmes e series (" + ex.getClass().getSimpleName() + ")");
                             }
                         }
                     });
@@ -186,7 +320,304 @@ public class CinemaRepository {
         }).start();
     }
 
-    public static void searchOnline(final String query, final CatalogCallback cb) {
+    private static void mergeInto(MediaItem target, MediaItem extra) {
+        for (String p : extra.platforms) {
+            if (!p.equals(PLAT_CINEMA) && !target.platforms.contains(p)) {
+                target.platforms.remove(PLAT_CINEMA);
+                target.platforms.add(p);
+            } else if (target.platforms.isEmpty() && !target.platforms.contains(p)) {
+                target.platforms.add(p);
+            }
+        }
+        for (String g : extra.genresPt) {
+            if (!target.genresPt.contains(g)) target.genresPt.add(g);
+        }
+    }
+
+    /**
+     * Multi-select filter engine combining Category (Filmes / Series / Kids / Favoritos),
+     * Anti-Animation/Anime guard, Streaming Platforms, Multiple Styles/Genres, and IMDb rating.
+     */
+    public static List<MediaItem> filterCatalog(Context ctx, List<MediaItem> source, final FilterQuery q) {
+        if (q.categoryMode == MODE_FAVORITES) {
+            return getFavorites(ctx);
+        }
+
+        List<MediaItem> out = new ArrayList<MediaItem>();
+        if (source == null) return out;
+
+        final Map<String, Integer> matchScores = new LinkedHashMap<String, Integer>();
+
+        for (MediaItem m : source) {
+            // 1. Category partition: Filmes vs Series vs Kids
+            if (q.categoryMode == MODE_KIDS) {
+                if (!m.isKidsContent) continue;
+            } else if (q.categoryMode == MODE_MOVIES) {
+                if (m.isSeries) continue;
+                if (q.excludeAnimationAndAnime && m.isAnimatedOrAnime) continue;
+            } else if (q.categoryMode == MODE_SERIES) {
+                if (!m.isSeries) continue;
+                if (q.excludeAnimationAndAnime && m.isAnimatedOrAnime) continue;
+            }
+
+            // 2. Minimum IMDb Rating filter
+            if (q.minImdb > 0.01 && m.imdbRating < q.minImdb) {
+                continue;
+            }
+
+            // 3. Streaming Platform multi-select (OR across chosen streamings: e.g. Apple TV+ or Netflix)
+            if (!q.selectedPlatforms.isEmpty()) {
+                boolean platHit = false;
+                for (String p : m.platforms) {
+                    if (q.selectedPlatforms.contains(p)) {
+                        platHit = true;
+                        break;
+                    }
+                }
+                if (!platHit) continue;
+            }
+
+            // 4. Genre / Style multi-select (e.g. Suspense + Drama)
+            int genreHits = 0;
+            if (!q.selectedGenres.isEmpty()) {
+                for (String wanted : q.selectedGenres) {
+                    if (m.genresPt.contains(wanted)) genreHits++;
+                }
+                if (q.requireAllGenres) {
+                    if (genreHits < q.selectedGenres.size()) continue;
+                } else {
+                    if (genreHits == 0) continue;
+                }
+            }
+
+            out.add(m);
+            matchScores.put(m.id + "_" + m.title, genreHits);
+        }
+
+        final String todayIso = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+
+        Collections.sort(out, new Comparator<MediaItem>() {
+            @Override
+            public int compare(MediaItem a, MediaItem b) {
+                // If multiple genres selected, items matching MORE of the selected genres come first!
+                if (q.selectedGenres.size() > 1 && !q.requireAllGenres) {
+                    int sa = matchScores.containsKey(a.id + "_" + a.title) ? matchScores.get(a.id + "_" + a.title) : 0;
+                    int sb = matchScores.containsKey(b.id + "_" + b.title) ? matchScores.get(b.id + "_" + b.title) : 0;
+                    if (sa != sb) return sb - sa;
+                }
+                if (q.sortByImdb || q.minImdb >= 7.5) {
+                    int cmp = Double.compare(b.imdbRating, a.imdbRating);
+                    if (cmp != 0) return cmp;
+                }
+                return compareReleasedPreferNotFuture(a, b, todayIso);
+            }
+        });
+
+        return out;
+    }
+
+    private static void sortByMostRecentReleasedFirst(List<MediaItem> list) {
+        final String todayIso = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+        Collections.sort(list, new Comparator<MediaItem>() {
+            @Override
+            public int compare(MediaItem a, MediaItem b) {
+                return compareReleasedPreferNotFuture(a, b, todayIso);
+            }
+        });
+    }
+
+    private static int compareReleasedPreferNotFuture(MediaItem a, MediaItem b, String todayIso) {
+        // Avoid putting unreleased far-future titles (no IMDb yet) ahead of actual current releases
+        boolean aFuture = !a.releaseDate.isEmpty() && a.releaseDate.compareTo(todayIso) > 0 && a.imdbRating <= 0.0;
+        boolean bFuture = !b.releaseDate.isEmpty() && b.releaseDate.compareTo(todayIso) > 0 && b.imdbRating <= 0.0;
+        if (aFuture != bFuture) return aFuture ? 1 : -1;
+
+        if (a.yearInt != b.yearInt) return b.yearInt - a.yearInt;
+        int d = b.releaseDate.compareTo(a.releaseDate);
+        if (d != 0) return d;
+        return Double.compare(b.imdbRating, a.imdbRating);
+    }
+
+    // --- Rigorous Anti-Animation & Anti-Japanese-Anime Classifier ---
+    private static boolean detectAnimatedOrAnime(List<String> rawGenres, String country, String title, String summary, String extraType) {
+        String gJoin = rawGenres.toString().toLowerCase(Locale.US);
+        if (gJoin.contains("animation") || gJoin.contains("anima") || gJoin.contains("anime")
+                || gJoin.contains("cartoon") || gJoin.contains("kids") || gJoin.contains("children")
+                || gJoin.contains("infantil")) {
+            return true;
+        }
+        if (extraType != null && extraType.toLowerCase(Locale.US).contains("animation")) {
+            return true;
+        }
+
+        String text = ((title != null ? title : "") + " " + (summary != null ? summary : "")).toLowerCase(Locale.US);
+        String cLow = country != null ? country.toLowerCase(Locale.US) : "";
+
+        String[] animeMarkers = {
+                "anime", "manga", "shonen", "shounen", "isekai", "gundam", "evangelion",
+                "naruto", "dragon ball", "one piece", "jujutsu kaisen", "demon slayer",
+                "kimetsu", "attack on titan", "shingeki", "bleach", "my hero academia",
+                "chainsaw man", "solo leveling", "pokemon", "digimon", "crunchyroll",
+                "studio ghibli", "toei animation", "mappa", "ufotable", "sailor moon",
+                "blue lock", "haikyu", "hunter x hunter", "fullmetal alchemist", "spy x family",
+                "frieren", "dandadan", "kaiju no. 8", "sakamoto days"
+        };
+        for (String kw : animeMarkers) {
+            if (text.contains(kw)) return true;
+        }
+
+        if (cLow.contains("japan") && (text.contains("animated") || text.contains("shinigami")
+                || text.contains("ninja") || text.contains("high school student") && gJoin.contains("sci-fi") && gJoin.contains("fantasy"))) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean detectKidsContent(List<String> rawGenres, boolean isAnim) {
+        String gJoin = rawGenres.toString().toLowerCase(Locale.US);
+        boolean violentAdult = gJoin.contains("horror") || gJoin.contains("terror")
+                || gJoin.contains("crime") || gJoin.contains("thriller");
+        if (violentAdult && !gJoin.contains("family") && !gJoin.contains("kids")) {
+            return false;
+        }
+        return isAnim || gJoin.contains("family") || gJoin.contains("família")
+                || gJoin.contains("familia") || gJoin.contains("kids") || gJoin.contains("children")
+                || gJoin.contains("infantil");
+    }
+
+    private static List<String> translateGenresToPt(List<String> rawGenres) {
+        List<String> out = new ArrayList<String>();
+        for (String raw : rawGenres) {
+            String g = raw.toLowerCase(Locale.US).trim();
+            String mapped = null;
+            if (g.contains("thriller") || g.contains("mystery") || g.contains("suspense")) mapped = "Suspense";
+            else if (g.contains("sci-fi") || g.contains("science") || g.contains("ficção") || g.contains("ficcao")) mapped = "Ficcao Cientifica";
+            else if (g.contains("drama")) mapped = "Drama";
+            else if (g.contains("action") || g.contains("ação") || g.contains("acao")) mapped = "Acao";
+            else if (g.contains("horror") || g.contains("terror")) mapped = "Terror";
+            else if (g.contains("comedy") || g.contains("comédia") || g.contains("comedia")) mapped = "Comedia";
+            else if (g.contains("crime") || g.contains("policial")) mapped = "Policial";
+            else if (g.contains("adventure") || g.contains("aventura")) mapped = "Aventura";
+            else if (g.contains("romance")) mapped = "Romance";
+            else if (g.contains("fantasy") || g.contains("fantasia")) mapped = "Fantasia";
+            else if (g.contains("document")) mapped = "Documentario";
+            else if (g.contains("animation") || g.contains("anima") || g.contains("anime")) mapped = "Animacao";
+            else if (g.contains("family") || g.contains("família") || g.contains("familia") || g.contains("kids") || g.contains("infantil")) mapped = "Familia";
+
+            if (mapped != null && !out.contains(mapped)) out.add(mapped);
+        }
+        return out;
+    }
+
+    private static List<MediaItem> parseStremioMetas(String json, String platform, boolean isSeries) throws Exception {
+        List<MediaItem> list = new ArrayList<MediaItem>();
+        JSONObject root = new JSONObject(json);
+        JSONArray metas = root.optJSONArray("metas");
+        if (metas == null) return list;
+
+        for (int i = 0; i < metas.length(); i++) {
+            JSONObject m = metas.getJSONObject(i);
+            MediaItem parsed = parseSingleStremioMeta(m, platform, isSeries);
+            if (parsed != null) list.add(parsed);
+        }
+        return list;
+    }
+
+    private static MediaItem parseSingleStremioMeta(JSONObject m, String platform, boolean isSeries) {
+        if (m == null) return null;
+        String title = m.optString("name", "").trim();
+        String poster = m.optString("poster", "").trim();
+        if (title.isEmpty() || poster.isEmpty()) return null;
+
+        String id = m.optString("imdb_id", m.optString("id", "st_" + title.hashCode()));
+        double imdb = parseDoubleSafe(m.optString("imdbRating", ""));
+        String rel = m.optString("released", "");
+        if (rel.length() >= 10) rel = rel.substring(0, 10);
+        if (rel.isEmpty()) {
+            String y = extractFourDigitYear(m.optString("year", m.optString("releaseInfo", "")));
+            if (!y.isEmpty()) rel = y + "-01-01";
+        }
+
+        String country = m.optString("country", "");
+        String summary = m.optString("description", "");
+
+        String creator = "";
+        JSONArray dirs = m.optJSONArray("director");
+        if (dirs != null && dirs.length() > 0) creator = dirs.optString(0, "");
+        if (creator.isEmpty()) {
+            JSONArray cast = m.optJSONArray("cast");
+            if (cast != null && cast.length() > 0) creator = cast.optString(0, "");
+        }
+
+        List<String> rawGenres = new ArrayList<String>();
+        JSONArray gs = m.optJSONArray("genres");
+        if (gs == null) gs = m.optJSONArray("genre");
+        if (gs != null) {
+            for (int g = 0; g < gs.length(); g++) {
+                String val = gs.optString(g, "");
+                if (!val.isEmpty()) rawGenres.add(val);
+            }
+        }
+
+        boolean isAnim = detectAnimatedOrAnime(rawGenres, country, title, summary, null);
+        boolean isKids = detectKidsContent(rawGenres, isAnim);
+        List<String> genresPt = translateGenresToPt(rawGenres);
+
+        List<String> plats = new ArrayList<String>();
+        if (platform != null && !platform.isEmpty()) plats.add(platform);
+
+        return new MediaItem(id, title, creator, genresPt, plats, imdb, rel, country, summary, poster, isSeries, isAnim, isKids, 0L);
+    }
+
+    private static List<MediaItem> parseItunesBrFeed(String json) throws Exception {
+        List<MediaItem> items = new ArrayList<MediaItem>();
+        JSONObject feed = new JSONObject(json).optJSONObject("feed");
+        JSONArray entries = feed != null ? feed.optJSONArray("entry") : null;
+        if (entries == null) return items;
+
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject e = entries.getJSONObject(i);
+            String title = optLabel(e, "im:name");
+            if (title.isEmpty()) continue;
+            String artist = optLabel(e, "im:artist");
+            String summary = optLabel(e, "summary");
+            String rel = optLabel(e, "im:releaseDate");
+            if (rel.length() >= 10) rel = rel.substring(0, 10);
+
+            List<String> rawGenres = new ArrayList<String>();
+            JSONObject cat = e.optJSONObject("category");
+            if (cat != null && cat.optJSONObject("attributes") != null) {
+                rawGenres.add(cat.optJSONObject("attributes").optString("label", "Filme"));
+            }
+
+            String id = "itbr_" + title.hashCode();
+            JSONObject idObj = e.optJSONObject("id");
+            if (idObj != null && idObj.optJSONObject("attributes") != null) {
+                id = "itbr_" + idObj.optJSONObject("attributes").optString("im:id", id);
+            }
+
+            String poster = "";
+            JSONArray imgs = e.optJSONArray("im:image");
+            if (imgs != null && imgs.length() > 0) {
+                poster = imgs.getJSONObject(imgs.length() - 1).optString("label", "")
+                        .replace("115x170bb", "400x600bb")
+                        .replace("113x170bb", "400x600bb")
+                        .replace("170x170bb", "400x600bb");
+            }
+
+            boolean isAnim = detectAnimatedOrAnime(rawGenres, "", title, summary, null);
+            boolean isKids = detectKidsContent(rawGenres, isAnim);
+            List<String> genresPt = translateGenresToPt(rawGenres);
+            List<String> plats = new ArrayList<String>();
+            plats.add(PLAT_CINEMA);
+
+            items.add(new MediaItem(id, title, artist, genresPt, plats, 0.0, rel, "", summary, poster, false, isAnim, isKids, 0L));
+        }
+        return items;
+    }
+
+    // --- Online Search (Respecting Anti-Anime / Anti-Animation Filter!) ---
+    public static void searchOnline(final Context ctx, final String query, final boolean excludeAnimAndAnime, final CatalogCallback cb) {
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -194,64 +625,91 @@ public class CinemaRepository {
                 Set<String> seen = new HashSet<String>();
                 String qLow = query.toLowerCase(Locale.US).trim();
 
-                if (cachedMovies != null) {
-                    for (MediaItem m : cachedMovies) {
-                        if (m.title.toLowerCase(Locale.US).contains(qLow)
-                                || m.creator.toLowerCase(Locale.US).contains(qLow)
-                                || m.genre.toLowerCase(Locale.US).contains(qLow)) {
-                            if (seen.add(m.title.toLowerCase(Locale.US))) results.add(m);
+                // 1. Search rich in-memory catalog first (already has IMDb, Streaming & Genres!)
+                List<MediaItem> local = getCachedCatalogSnapshot(ctx);
+                for (MediaItem m : local) {
+                    if (excludeAnimAndAnime && m.isAnimatedOrAnime) continue;
+                    if (m.title.toLowerCase(Locale.US).contains(qLow)
+                            || m.creator.toLowerCase(Locale.US).contains(qLow)
+                            || m.genreDisplay.toLowerCase(Locale.US).contains(qLow)) {
+                        if (seen.add((m.isSeries ? "S:" : "M:") + m.title.toLowerCase(Locale.US))) {
+                            results.add(m);
                         }
                     }
                 }
 
+                // 2. Cinemeta Movie Search + parallel /meta enrichment for real IMDb & country/genres
                 try {
                     String enc = URLEncoder.encode(query, "UTF-8");
-                    String json = httpGet("https://itunes.apple.com/search?term=" + enc + "&media=movie&country=BR&limit=20");
-                    JSONArray arr = new JSONObject(json).optJSONArray("results");
-                    if (arr != null) {
-                        for (int i = 0; i < arr.length(); i++) {
-                            JSONObject o = arr.getJSONObject(i);
-                            String title = o.optString("trackName", "");
-                            if (title.isEmpty() || !seen.add(title.toLowerCase(Locale.US))) continue;
-                            String rel = o.optString("releaseDate", "");
-                            if (rel.length() >= 10) rel = rel.substring(0, 10);
-                            String poster = o.optString("artworkUrl100", "").replace("100x100bb", "400x600bb");
-                            results.add(new MediaItem(
-                                    "it_" + o.optString("trackId", String.valueOf(i)),
-                                    title, o.optString("artistName", ""),
-                                    o.optString("primaryGenreName", "Filme"), rel,
-                                    o.optString("longDescription", o.optString("shortDescription", "")),
-                                    poster, false));
+                    String sJson = httpGet(CINEMETA + "/catalog/movie/top/search=" + enc + ".json");
+                    JSONArray metas = new JSONObject(sJson).optJSONArray("metas");
+                    if (metas != null) {
+                        int lim = Math.min(metas.length(), 8);
+                        for (int i = 0; i < lim; i++) {
+                            String tt = metas.getJSONObject(i).optString("id", "");
+                            if (!tt.startsWith("tt")) continue;
+                            try {
+                                String mJson = httpGet(CINEMETA + "/meta/movie/" + tt + ".json");
+                                MediaItem full = parseSingleStremioMeta(new JSONObject(mJson).optJSONObject("meta"), PLAT_CINEMA, false);
+                                if (full != null) {
+                                    if (excludeAnimAndAnime && full.isAnimatedOrAnime) continue;
+                                    if (seen.add("M:" + full.title.toLowerCase(Locale.US))) results.add(full);
+                                }
+                            } catch (Exception ignored) {}
                         }
                     }
                 } catch (Exception ignored) {}
 
+                // 3. TVMaze Series Search (includes real rating, webChannel platform, language=Japanese & type=Animation!)
                 try {
                     String enc = URLEncoder.encode(query, "UTF-8");
                     String json = httpGet("https://api.tvmaze.com/search/shows?q=" + enc);
                     JSONArray arr = new JSONArray(json);
-                    for (int i = 0; i < Math.min(arr.length(), 15); i++) {
+                    for (int i = 0; i < Math.min(arr.length(), 14); i++) {
                         JSONObject show = arr.getJSONObject(i).optJSONObject("show");
                         if (show == null) continue;
-                        String title = show.optString("name", "");
-                        if (title.isEmpty() || !seen.add(title.toLowerCase(Locale.US))) continue;
-                        String rel = show.optString("premiered", "");
-                        String genre = "Serie";
+                        String title = show.optString("name", "").trim();
+                        if (title.isEmpty()) continue;
+
+                        String showType = show.optString("type", "");
+                        String lang = show.optString("language", "");
+                        List<String> rawG = new ArrayList<String>();
                         JSONArray gs = show.optJSONArray("genres");
-                        if (gs != null && gs.length() > 0) genre = "Serie • " + gs.optString(0);
+                        if (gs != null) for (int g = 0; g < gs.length(); g++) rawG.add(gs.optString(g, ""));
+
                         String summary = show.optString("summary", "").replaceAll("<[^>]+>", "").trim();
+                        boolean isAnim = detectAnimatedOrAnime(rawG, "Japanese".equalsIgnoreCase(lang) ? "Japan" : "", title, summary, showType);
+                        if ("Japanese".equalsIgnoreCase(lang) && "Animation".equalsIgnoreCase(showType)) isAnim = true;
+                        if (excludeAnimAndAnime && isAnim) continue;
+
+                        if (!seen.add("S:" + title.toLowerCase(Locale.US))) continue;
+
+                        double rating = 0.0;
+                        JSONObject rObj = show.optJSONObject("rating");
+                        if (rObj != null && !rObj.isNull("average")) rating = rObj.optDouble("average", 0.0);
+
+                        List<String> plats = new ArrayList<String>();
+                        JSONObject wc = show.optJSONObject("webChannel");
+                        if (wc != null) {
+                            String wn = wc.optString("name", "");
+                            String mappedP = mapWebChannelName(wn);
+                            if (!mappedP.isEmpty()) plats.add(mappedP);
+                        }
+
                         String poster = "";
                         JSONObject img = show.optJSONObject("image");
-                        if (img != null) poster = img.optString("medium", img.optString("original", ""));
-                        results.add(new MediaItem("tv_" + show.optInt("id", i), title, "Serie de TV", genre, rel, summary, poster, true));
+                        if (img != null) poster = img.optString("original", img.optString("medium", ""));
+                        if (poster.isEmpty()) continue;
+
+                        String rel = show.optString("premiered", "");
+                        boolean isKids = detectKidsContent(rawG, isAnim);
+                        results.add(new MediaItem(
+                                "tv_" + show.optInt("id", i), title, "Serie",
+                                translateGenresToPt(rawG), plats, rating, rel, lang, summary, poster,
+                                true, isAnim, isKids, 0L));
                     }
                 } catch (Exception ignored) {}
 
-                Collections.sort(results, new Comparator<MediaItem>() {
-                    @Override public int compare(MediaItem a, MediaItem b) {
-                        return b.releaseDate.compareTo(a.releaseDate);
-                    }
-                });
                 MAIN.post(new Runnable() {
                     @Override public void run() { cb.onLoaded(results); }
                 });
@@ -259,6 +717,72 @@ public class CinemaRepository {
         }).start();
     }
 
+    private static String mapWebChannelName(String raw) {
+        if (raw == null) return "";
+        String l = raw.toLowerCase(Locale.US);
+        if (l.contains("apple")) return PLAT_APPLE;
+        if (l.contains("netflix")) return PLAT_NETFLIX;
+        if (l.contains("prime") || l.contains("amazon")) return PLAT_PRIME;
+        if (l.contains("hbo") || l.equals("max")) return PLAT_MAX;
+        if (l.contains("disney")) return PLAT_DISNEY;
+        return "";
+    }
+
+    // --- Favorites & "Vistos por Ultimo na UniTV" Persistence ---
+    public static List<MediaItem> getFavorites(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        // Migrate old v3.0 watchlist if v3.1 is empty
+        String raw = sp.getString(KEY_FAVS, "");
+        if (raw.isEmpty()) raw = sp.getString("watchlist_json", "[]");
+        return readJsonList(raw);
+    }
+
+    public static boolean isFavorite(Context ctx, String id) {
+        for (MediaItem m : getFavorites(ctx)) if (m.id.equals(id)) return true;
+        return false;
+    }
+
+    public static boolean toggleFavorite(Context ctx, MediaItem item) {
+        List<MediaItem> list = getFavorites(ctx);
+        boolean removed = false;
+        for (int i = 0; i < list.size(); i++) {
+            if (list.get(i).id.equals(item.id)) {
+                list.remove(i);
+                removed = true;
+                break;
+            }
+        }
+        if (!removed) list.add(0, item);
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_FAVS, writeJsonList(list)).apply();
+        return !removed;
+    }
+
+    public static void recordWatchedInUnitv(Context ctx, MediaItem item) {
+        if (item == null) return;
+        List<MediaItem> hist = getRecentlyWatched(ctx);
+        for (int i = hist.size() - 1; i >= 0; i--) {
+            if (hist.get(i).id.equals(item.id) || hist.get(i).title.equalsIgnoreCase(item.title)) {
+                hist.remove(i);
+            }
+        }
+        item.lastWatchedAt = System.currentTimeMillis();
+        hist.add(0, item);
+        if (hist.size() > 25) hist = hist.subList(0, 25);
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit().putString(KEY_HISTORY, writeJsonList(hist)).apply();
+    }
+
+    public static List<MediaItem> getRecentlyWatched(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return readJsonList(sp.getString(KEY_HISTORY, "[]"));
+    }
+
+    public static void clearRecentlyWatched(Context ctx) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_HISTORY).apply();
+    }
+
+    // --- Poster Image Loader ---
     public static void loadPoster(final String urlStr, final ImageCallback cb) {
         if (urlStr == null || urlStr.isEmpty()) return;
         Bitmap hit = IMG_CACHE.get(urlStr);
@@ -289,38 +813,39 @@ public class CinemaRepository {
         }).start();
     }
 
-    public static List<MediaItem> getWatchlist(Context ctx) {
-        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        return readJsonList(sp.getString(KEY_FAVS, "[]"));
-    }
-
-    public static boolean isInWatchlist(Context ctx, String id) {
-        for (MediaItem m : getWatchlist(ctx)) if (m.id.equals(id)) return true;
-        return false;
-    }
-
-    public static boolean toggleWatchlist(Context ctx, MediaItem item) {
-        List<MediaItem> list = getWatchlist(ctx);
-        boolean removed = false;
-        for (int i = 0; i < list.size(); i++) {
-            if (list.get(i).id.equals(item.id)) { list.remove(i); removed = true; break; }
-        }
-        if (!removed) list.add(0, item);
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putString(KEY_FAVS, writeJsonList(list)).apply();
-        return !removed;
-    }
-
+    // --- JSON Serialization ---
     private static List<MediaItem> readJsonList(String raw) {
         List<MediaItem> list = new ArrayList<MediaItem>();
+        if (raw == null || raw.isEmpty()) return list;
         try {
             JSONArray arr = new JSONArray(raw);
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.getJSONObject(i);
+                List<String> gs = new ArrayList<String>();
+                JSONArray ga = o.optJSONArray("genresPt");
+                if (ga != null) {
+                    for (int j = 0; j < ga.length(); j++) gs.add(ga.optString(j));
+                } else {
+                    String legacyGenre = o.optString("genre", "");
+                    if (!legacyGenre.isEmpty()) gs.add(legacyGenre);
+                }
+
+                List<String> ps = new ArrayList<String>();
+                JSONArray pa = o.optJSONArray("platforms");
+                if (pa != null) {
+                    for (int j = 0; j < pa.length(); j++) ps.add(pa.optString(j));
+                }
+
                 list.add(new MediaItem(
                         o.optString("id"), o.optString("title"), o.optString("creator"),
-                        o.optString("genre"), o.optString("releaseDate"), o.optString("summary"),
-                        o.optString("posterUrl"), o.optBoolean("isSeries", false)));
+                        gs, ps, o.optDouble("imdbRating", 0.0),
+                        o.optString("releaseDate"), o.optString("country"),
+                        o.optString("summary"), o.optString("posterUrl"),
+                        o.optBoolean("isSeries", false),
+                        o.optBoolean("isAnimatedOrAnime", false),
+                        o.optBoolean("isKidsContent", false),
+                        o.optLong("lastWatchedAt", 0L)
+                ));
             }
         } catch (Exception ignored) {}
         return list;
@@ -334,15 +859,53 @@ public class CinemaRepository {
                 o.put("id", m.id);
                 o.put("title", m.title);
                 o.put("creator", m.creator);
-                o.put("genre", m.genre);
+                JSONArray ga = new JSONArray();
+                for (String g : m.genresPt) ga.put(g);
+                o.put("genresPt", ga);
+                JSONArray pa = new JSONArray();
+                for (String p : m.platforms) pa.put(p);
+                o.put("platforms", pa);
+                o.put("imdbRating", m.imdbRating);
                 o.put("releaseDate", m.releaseDate);
+                o.put("country", m.country);
                 o.put("summary", m.summary);
                 o.put("posterUrl", m.posterUrl);
                 o.put("isSeries", m.isSeries);
+                o.put("isAnimatedOrAnime", m.isAnimatedOrAnime);
+                o.put("isKidsContent", m.isKidsContent);
+                o.put("lastWatchedAt", m.lastWatchedAt);
                 arr.put(o);
             }
         } catch (Exception ignored) {}
         return arr.toString();
+    }
+
+    private static String extractFourDigitYear(String s) {
+        if (s == null) return "";
+        for (int i = 0; i <= s.length() - 4; i++) {
+            char c0 = s.charAt(i), c1 = s.charAt(i + 1), c2 = s.charAt(i + 2), c3 = s.charAt(i + 3);
+            if ((c0 == '1' || c0 == '2') && Character.isDigit(c1) && Character.isDigit(c2) && Character.isDigit(c3)) {
+                return s.substring(i, i + 4);
+            }
+        }
+        return "";
+    }
+
+    private static int parseYearSafe(String y) {
+        if (y == null || y.isEmpty()) return 0;
+        try {
+            int val = Integer.parseInt(y);
+            int maxAllowed = Calendar.getInstance().get(Calendar.YEAR) + 1;
+            return val > maxAllowed ? maxAllowed : val;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    private static double parseDoubleSafe(String s) {
+        if (s == null || s.isEmpty()) return 0.0;
+        try { return Double.parseDouble(s.replace(',', '.').trim()); }
+        catch (Exception e) { return 0.0; }
     }
 
     private static String optLabel(JSONObject parent, String key) {
@@ -352,9 +915,9 @@ public class CinemaRepository {
 
     private static String httpGet(String urlStr) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setConnectTimeout(10000);
-        conn.setReadTimeout(15000);
-        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9; DarkWolFos)");
+        conn.setConnectTimeout(9000);
+        conn.setReadTimeout(12000);
+        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9; DarkWolFos/3.1)");
         BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
         StringBuilder sb = new StringBuilder();
         String line;

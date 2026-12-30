@@ -141,8 +141,10 @@ public class RootController {
             @Override
             public void run() {
                 if ("sleep".equals(action)) {
-                    // Turn LED red on standby and put HDMI/SoC cleanly to sleep (instant wake, never reboots!)
-                    runRootScript(buildLedPolarityCommand(false) + "input keyevent 223");
+                    // Clear stay_on_while_plugged_in so AC-powered TV Box accepts KEYCODE_SLEEP (223), and dim front LED
+                    runRootScript(buildLedPolarityCommand(false)
+                            + "settings put global stay_on_while_plugged_in 0 2>/dev/null\n"
+                            + "input keyevent 223\n");
                 } else if ("reboot".equals(action)) {
                     runRootScript("svc power reboot || reboot");
                 } else if ("shutdown".equals(action)) {
