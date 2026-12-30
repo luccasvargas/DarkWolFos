@@ -62,6 +62,17 @@ public class CinemaRepository {
             "Comedia", "Policial", "Aventura", "Romance", "Fantasia", "Documentario"
     };
 
+    public static final String ERA_2025_2026 = "2025-2026";
+    public static final String ERA_2020_2024 = "2020-2024";
+    public static final String ERA_2015_2019 = "2015-2019";
+    public static final String ERA_2010_2014 = "2010-2014";
+    public static final String ERA_2000_2009 = "2000-2009";
+    public static final String ERA_90S       = "Anos 90";
+
+    public static final String[] ALL_ERAS = {
+            ERA_2025_2026, ERA_2020_2024, ERA_2015_2019, ERA_2010_2014, ERA_2000_2009, ERA_90S
+    };
+
     public static final int MODE_MOVIES    = 0;
     public static final int MODE_SERIES    = 1;
     public static final int MODE_KIDS      = 2;
@@ -75,11 +86,13 @@ public class CinemaRepository {
         public double minImdb = 0.0;
         public final Set<String> selectedPlatforms = new HashSet<String>();
         public final Set<String> selectedGenres = new HashSet<String>();
+        public final Set<String> selectedEras = new HashSet<String>();
 
         public int countActiveCustomFilters() {
             int c = 0;
             if (!selectedPlatforms.isEmpty()) c += selectedPlatforms.size();
             if (!selectedGenres.isEmpty()) c += selectedGenres.size();
+            if (!selectedEras.isEmpty()) c += selectedEras.size();
             if (minImdb > 0.0) c++;
             if (sortByImdb) c++;
             return c;
@@ -88,6 +101,7 @@ public class CinemaRepository {
         public void resetCustomFilters() {
             selectedPlatforms.clear();
             selectedGenres.clear();
+            selectedEras.clear();
             minImdb = 0.0;
             sortByImdb = false;
             requireAllGenres = false;
@@ -175,6 +189,7 @@ public class CinemaRepository {
     private static List<MediaItem> cachedCatalog = null;
     private static volatile boolean isFetching = false;
     private static volatile boolean fullProvidersLoaded = false;
+    private static final Set<String> fetchedDeepUrls = Collections.synchronizedSet(new HashSet<String>());
 
     // Controlled 3-thread image decode pool so Mali-450 / Cortex-A53 NEVER lags with 100+ threads!
     private static final ExecutorService POSTER_POOL = Executors.newFixedThreadPool(3);
@@ -359,6 +374,147 @@ public class CinemaRepository {
         }
     }
 
+    private static String mapPtGenreToCinemeta(String pt) {
+        if ("Ficcao Cientifica".equals(pt)) return "Sci-Fi";
+        if ("Suspense".equals(pt)) return "Thriller";
+        if ("Terror".equals(pt)) return "Horror";
+        if ("Acao".equals(pt)) return "Action";
+        if ("Comedia".equals(pt)) return "Comedy";
+        if ("Policial".equals(pt)) return "Crime";
+        if ("Aventura".equals(pt)) return "Adventure";
+        if ("Fantasia".equals(pt)) return "Fantasy";
+        if ("Documentario".equals(pt)) return "Documentary";
+        if ("Drama".equals(pt)) return "Drama";
+        if ("Romance".equals(pt)) return "Romance";
+        return null;
+    }
+
+    private static int[] yearsForEra(String era) {
+        if (ERA_2025_2026.equals(era)) return new int[]{2026, 2025};
+        if (ERA_2020_2024.equals(era)) return new int[]{2024, 2023, 2022, 2021, 2020};
+        if (ERA_2015_2019.equals(era)) return new int[]{2019, 2018, 2017, 2016, 2015};
+        if (ERA_2010_2014.equals(era)) return new int[]{2014, 2013, 2012, 2011, 2010};
+        if (ERA_2000_2009.equals(era)) return new int[]{2009, 2007, 2005, 2003, 2000};
+        if (ERA_90S.equals(era))       return new int[]{1999, 1997, 1995, 1993, 1990};
+        return new int[0];
+    }
+
+    private static boolean matchesEra(int yearInt, Set<String> eras) {
+        if (eras.isEmpty()) return true;
+        if (yearInt <= 0) return false;
+        for (String era : eras) {
+            if (ERA_2025_2026.equals(era) && yearInt >= 2025 && yearInt <= 2027) return true;
+            if (ERA_2020_2024.equals(era) && yearInt >= 2020 && yearInt <= 2024) return true;
+            if (ERA_2015_2019.equals(era) && yearInt >= 2015 && yearInt <= 2019) return true;
+            if (ERA_2010_2014.equals(era) && yearInt >= 2010 && yearInt <= 2014) return true;
+            if (ERA_2000_2009.equals(era) && yearInt >= 2000 && yearInt <= 2009) return true;
+            if (ERA_90S.equals(era)       && yearInt <= 1999) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Deep on-demand library expansion when the user picks specific Genres, Eras/Years or High IMDb:
+     * Fetches dedicated Cinemeta genre pages (skip=0, 50, 100 + imdbRating) and year catalogs in parallel
+     * so filtered results return 150-250+ real titles instead of only the ~20 that happened to be in the top general feed!
+     */
+    public static void fetchDeepForFilter(final Context ctx, final FilterQuery q, final CatalogCallback cb) {
+        if (q == null || q.categoryMode == MODE_FAVORITES) return;
+        final boolean isSeries = (q.categoryMode == MODE_SERIES);
+        final String mediaType = isSeries ? "series" : "movie";
+
+        final List<SourceSpec> pending = new ArrayList<SourceSpec>();
+        for (String gPt : q.selectedGenres) {
+            String cg = mapPtGenreToCinemeta(gPt);
+            if (cg == null) continue;
+            String[] urls = {
+                    CINEMETA + "/catalog/" + mediaType + "/top/genre=" + cg + ".json",
+                    CINEMETA + "/catalog/" + mediaType + "/top/genre=" + cg + "&skip=50.json",
+                    CINEMETA + "/catalog/" + mediaType + "/top/genre=" + cg + "&skip=100.json",
+                    CINEMETA + "/catalog/" + mediaType + "/imdbRating/genre=" + cg + ".json"
+            };
+            for (String u : urls) {
+                if (fetchedDeepUrls.add(u)) pending.add(new SourceSpec(u, PLAT_CINEMA, isSeries, false));
+            }
+        }
+
+        for (String era : q.selectedEras) {
+            for (int yr : yearsForEra(era)) {
+                String u = CINEMETA + "/catalog/" + mediaType + "/year/genre=" + yr + ".json";
+                if (fetchedDeepUrls.add(u)) pending.add(new SourceSpec(u, PLAT_CINEMA, isSeries, false));
+            }
+        }
+
+        if (q.minImdb >= 7.0 && q.selectedGenres.isEmpty()) {
+            String u1 = CINEMETA + "/catalog/" + mediaType + "/imdbRating.json";
+            String u2 = CINEMETA + "/catalog/" + mediaType + "/imdbRating&skip=50.json";
+            if (fetchedDeepUrls.add(u1)) pending.add(new SourceSpec(u1, PLAT_CINEMA, isSeries, false));
+            if (fetchedDeepUrls.add(u2)) pending.add(new SourceSpec(u2, PLAT_CINEMA, isSeries, false));
+        }
+
+        if (pending.isEmpty()) return;
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                ExecutorService pool = Executors.newFixedThreadPool(5);
+                try {
+                    List<Future<List<MediaItem>>> futures = new ArrayList<Future<List<MediaItem>>>();
+                    for (final SourceSpec spec : pending) {
+                        futures.add(pool.submit(new Callable<List<MediaItem>>() {
+                            @Override
+                            public List<MediaItem> call() {
+                                try {
+                                    return parseStremioMetas(httpGet(spec.url), spec.platform, spec.isSeries);
+                                } catch (Exception e) {
+                                    fetchedDeepUrls.remove(spec.url);
+                                    return Collections.emptyList();
+                                }
+                            }
+                        }));
+                    }
+                    pool.shutdown();
+                    pool.awaitTermination(14, TimeUnit.SECONDS);
+
+                    Map<String, MediaItem> merged = new LinkedHashMap<String, MediaItem>();
+                    for (MediaItem existing : getCachedCatalogSnapshot(ctx)) {
+                        String key = (existing.isSeries ? "S:" : "M:") + (existing.id.startsWith("tt") ? existing.id : existing.title.toLowerCase(Locale.US));
+                        merged.put(key, existing);
+                    }
+
+                    int added = 0;
+                    for (Future<List<MediaItem>> f : futures) {
+                        if (!f.isDone()) continue;
+                        List<MediaItem> chunk;
+                        try { chunk = f.get(100, TimeUnit.MILLISECONDS); }
+                        catch (Exception e) { continue; }
+                        for (MediaItem item : chunk) {
+                            String key = (item.isSeries ? "S:" : "M:") + (item.id.startsWith("tt") ? item.id : item.title.toLowerCase(Locale.US));
+                            MediaItem prev = merged.get(key);
+                            if (prev == null) {
+                                merged.put(key, item);
+                                added++;
+                            } else {
+                                mergeInto(prev, item);
+                            }
+                        }
+                    }
+
+                    if (added > 0) {
+                        final List<MediaItem> updated = new ArrayList<MediaItem>(merged.values());
+                        sortByMostRecentReleasedFirst(updated);
+                        cachedCatalog = updated;
+                        MAIN.post(new Runnable() {
+                            @Override public void run() { cb.onLoaded(updated); }
+                        });
+                    }
+                } catch (Exception ignored) {
+                    pool.shutdownNow();
+                }
+            }
+        }).start();
+    }
+
     /**
      * Multi-select filter engine combining Category (Filmes / Series / Kids / Favoritos),
      * Anti-Animation/Anime guard, Streaming Platforms, Multiple Styles/Genres, and IMDb rating.
@@ -385,8 +541,11 @@ public class CinemaRepository {
                 if (q.excludeAnimationAndAnime && m.isAnimatedOrAnime) continue;
             }
 
-            // 2. Minimum IMDb Rating filter
+            // 2. Minimum IMDb Rating & Era/Year filter
             if (q.minImdb > 0.01 && m.imdbRating < q.minImdb) {
+                continue;
+            }
+            if (!matchesEra(m.yearInt, q.selectedEras)) {
                 continue;
             }
 
