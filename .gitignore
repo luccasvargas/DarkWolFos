@@ -1,0 +1,17 @@
+# Build outputs & temp files
+build/
+sdcard_flash/
+*.log
+*.tmp
+
+# Private signing keys (NEVER commit)
+*.keystore
+*.jks
+
+# Scratch crops & binary release artifacts (published via GitHub Releases)
+assets/crop_*.jpg
+assets/crop_*.png
+dist/*.apk
+dist/*.idsig
+dist/*.img
+dist/*.zip
