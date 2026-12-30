@@ -314,7 +314,9 @@ public class UnitvAutoNavigator {
                 tries++;
                 boolean rejectedByYear = false;
                 for (int attempt = 0; attempt < 2; attempt++) {
-                    log.add("Tap card '" + c.name + "' pts=" + c.points + " try=" + attempt);
+                    int cx = (c.x1 + c.x2) / 2;
+                    int cy = c.y1 + (int) ((c.y2 - c.y1) * 0.38);
+                    log.add("Tap card '" + c.name + "' pts=" + c.points + " at (" + cx + "," + cy + ") try=" + attempt);
                     tapCard(c);
                     if (waitForActivity(pkg, ACT_DETAILS, 3800)) {
                         if (!verifyDetailsYearAndDirector(item, plan, log)) {
@@ -671,7 +673,9 @@ public class UnitvAutoNavigator {
     private static void tapCard(Card c) {
         int cx = (c.x1 + c.x2) / 2;
         int cy = c.y1 + (int) ((c.y2 - c.y1) * 0.38);
-        execRoot("input tap " + cx + " " + cy);
+        // Dismiss soft keyboard (LatinIME) if second EditText tap opened it over the poster grid!
+        execRoot("if dumpsys input_method 2>/dev/null | grep -q 'mInputShown=true'; then input keyevent 4; sleep 0.25; fi\n"
+                + "input tap " + cx + " " + cy);
     }
 
     // ---------------------------------------------------------------------------------------
