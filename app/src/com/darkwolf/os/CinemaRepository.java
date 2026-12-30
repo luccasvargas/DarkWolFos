@@ -254,6 +254,9 @@ public class CinemaRepository {
                                     new SourceSpec(CINEMETA + "/catalog/movie/top.json", PLAT_CINEMA, false, false),
                                     new SourceSpec(CINEMETA + "/catalog/series/top.json", PLAT_CINEMA, true, false),
                                     new SourceSpec(CINEMETA + "/catalog/movie/year/genre=2025.json", PLAT_CINEMA, false, false),
+                                    new SourceSpec(CINEMETA + "/catalog/movie/year/genre=2026.json", PLAT_CINEMA, false, false),
+                                    new SourceSpec(CINEMETA + "/catalog/series/year/genre=2025.json", PLAT_CINEMA, true, false),
+                                    new SourceSpec(CINEMETA + "/catalog/series/year/genre=2026.json", PLAT_CINEMA, true, false),
                                     new SourceSpec("https://itunes.apple.com/br/rss/topmovies/limit=45/json", PLAT_CINEMA, false, true)
                             }
                             : new SourceSpec[]{

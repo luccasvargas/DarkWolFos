@@ -2,6 +2,14 @@
 
 Launcher e camada de sistema nativo Android TV minimalista (inspirado no tvOS / Apple TV), projetado sob medida para revitalizar TV Boxes **Amlogic S905D / S905X** (como a **SuperTV Black X** — placa `HAM905D1T2-A` / `p231` com `Realtek RTL8723BS`) rodando **Android TV 9 (API 28) com Root**.
 
+## Destaques da v3.5.2 (Integracao com a UniTV)
+
+- **Abrir o titulo certo dentro da UniTV (`com.global.unitviptv` 4.23.x):** o robo Root agora usa o fluxo real do APK — abre a UniTV (`WelcomeActivity` -> `HomeActivity`), fecha o dialogo "Nova versao" (`mBtnCancel`), toca a lupa (`mIvSearch`), digita o titulo no campo `etSearchInput` e toca "Buscar" (`mBtKeySearch`). Depois le os cards de resultado (`rlBroader` / `tvVideoName` / `tvVideoState` / `tvVideoScore`) e pontua cada um por nome (PT-BR e original), tipo (filme x serie via "Temp.N"), temporada 1, ano e nota IMDb — tocando no card escolhido e confirmando a abertura de `VodDetailsActivity`.
+- **Nomes traduzidos:** se a UniTV mostrar o titulo em portugues (ex.: pedi "The Body" e ela lista "O Corpo"), o card e aceito quando a nota IMDb bate com a do titulo pedido.
+- **Fallback de consistencia:** se um toque nao abrir a tela do titulo, o robo so repete o toque enquanto ainda estiver na grade de resultados (nunca toca as cegas na tela de detalhes).
+- **log de diagnostico:** cada execucao grava o passo a passo em `/data/local/tmp/dw_unitv_trace.txt` (via Root).
+- **Catalogo com lancamentos 2026:** novas fontes Cinemeta de filmes e series de 2025/2026 no carregamento completo do Cinema.
+
 ## Destaques da v3.0.0
 
 - **Navegação Minimalista (tvOS Style):** Barra superior enxuta (`Inicio | Cinema | Loja`) com acesso rápido a **Wi-Fi**, **Atualização OTA via GitHub (`↻`)**, **Configurações (`⚙`)**, **Energia (`⏻`)** e **Relógio sincronizado via NTP/HTTP (`America/Sao_Paulo`)**.
