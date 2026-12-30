@@ -15,6 +15,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -106,6 +107,8 @@ public class MainActivity extends Activity {
     private String cinemaStatusMsg = "Carregando catalogo de filmes e series...";
 
     private LinearLayout cinemaGridHolder;
+    private LinearLayout cinemaRowsContainer;
+    private int renderedCinemaCount = 0;
     private LinearLayout filterDrawerContainer;
     private View cinemaFilterToggleBtn;
     private TextView cinemaFilterToggleLabel;
@@ -114,7 +117,8 @@ public class MainActivity extends Activity {
     private final TextView[] cinemaCatTabs = new TextView[4];
     private int heroIndex = 0;
 
-    // Root & modal overlay layer (for crisp Apple TV modals & OLED screen sleep)
+    // Unified full-page ScrollView so the top menu scrolls away cleanly when browsing down!
+    private ScrollView mainPageScroll;
     private FrameLayout rootOverlayHost;
     private FrameLayout activeModalLayer;
     private FrameLayout contentContainer;
@@ -134,7 +138,7 @@ public class MainActivity extends Activity {
         public void run() {
             updateClockAndNet();
             if (fullCatalog.isEmpty() && isNetworkConnected()) {
-                refreshCinemaCatalog(false);
+                refreshCinemaCatalog(false, false);
             }
             uiHandler.postDelayed(this, 4000);
         }
@@ -166,7 +170,7 @@ public class MainActivity extends Activity {
             @Override public void run() { updateClockAndNet(); }
         });
 
-        refreshCinemaCatalog(false);
+        refreshCinemaCatalog(false, false);
     }
 
     private void computeResponsiveGeometry() {
@@ -215,6 +219,16 @@ public class MainActivity extends Activity {
             closeFilterDrawer();
             return;
         }
+        // If user scrolled down past the top header, Back button smoothly jumps straight back to the top!
+        if (mainPageScroll != null && mainPageScroll.getScrollY() > dp(64)) {
+            mainPageScroll.smoothScrollTo(0, 0);
+            if (activeTab == TAB_CINEMA && cinemaCatTabs[cinemaQuery.categoryMode] != null) {
+                cinemaCatTabs[cinemaQuery.categoryMode].requestFocus();
+            } else if (activeTab >= 0 && activeTab < navTabs.length && navTabs[activeTab] != null) {
+                navTabs[activeTab].requestFocus();
+            }
+            return;
+        }
         if (activeTab == VIEW_FILES) {
             if (currentDir != null) {
                 File p = currentDir.getParentFile();
@@ -243,8 +257,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void refreshCinemaCatalog(boolean forceNetwork) {
-        CinemaRepository.loadFullCatalog(this, forceNetwork, new CinemaRepository.CatalogCallback() {
+    private void refreshCinemaCatalog(boolean fullDeepLoad, boolean forceNetwork) {
+        CinemaRepository.loadCatalog(this, fullDeepLoad, forceNetwork, new CinemaRepository.CatalogCallback() {
             @Override
             public void onLoaded(List<CinemaRepository.MediaItem> items) {
                 if (items != null && !items.isEmpty()) {
@@ -286,19 +300,28 @@ public class MainActivity extends Activity {
         rootOverlayHost = new FrameLayout(this);
         rootOverlayHost.setClipChildren(false);
         rootOverlayHost.setClipToPadding(false);
+        rootOverlayHost.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{COL_BG_TOP, 0xFF040507, COL_BG_BOTTOM}
+        ));
         rootOverlayHost.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Main unified ScrollView: Top Menu scrolls naturally out of the way when descending into movies!
+        mainPageScroll = new ScrollView(this);
+        mainPageScroll.setVerticalScrollBarEnabled(false);
+        mainPageScroll.setFillViewport(true);
+        mainPageScroll.setClipChildren(false);
+        mainPageScroll.setClipToPadding(false);
+        mainPageScroll.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setClipChildren(false);
         root.setClipToPadding(false);
-        root.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{COL_BG_TOP, 0xFF040507, COL_BG_BOTTOM}
-        ));
         root.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -385,24 +408,24 @@ public class MainActivity extends Activity {
         });
         right.addView(wifiQuickBtn);
 
-        View updateChip = makeHeaderVectorChip(VectorIcons.REFRESH, new View.OnClickListener() {
+        View updateChip = makeHeaderPngChip(R.drawable.ic_vec_refresh, new View.OnClickListener() {
             @Override public void onClick(View v) { checkAndPromptGithubUpdate(); }
         });
-        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(36), dp(34));
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(dp(38), dp(34));
         uLp.leftMargin = dp(8);
         right.addView(updateChip, uLp);
 
-        View gearChip = makeHeaderVectorChip(VectorIcons.GEAR, new View.OnClickListener() {
+        View gearChip = makeHeaderPngChip(R.drawable.ic_vec_gear, new View.OnClickListener() {
             @Override public void onClick(View v) { showSettingsView(); }
         });
-        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(dp(36), dp(34));
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(dp(38), dp(34));
         gLp.leftMargin = dp(8);
         right.addView(gearChip, gLp);
 
-        View powerChip = makeHeaderVectorChip(VectorIcons.POWER, new View.OnClickListener() {
+        View powerChip = makeHeaderPngChip(R.drawable.ic_vec_power, new View.OnClickListener() {
             @Override public void onClick(View v) { showPowerMenuModal(); }
         });
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(36), dp(34));
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(38), dp(34));
         pLp.leftMargin = dp(8);
         right.addView(powerChip, pLp);
 
@@ -420,9 +443,10 @@ public class MainActivity extends Activity {
         contentContainer.setClipChildren(false);
         contentContainer.setClipToPadding(false);
         root.addView(contentContainer, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        rootOverlayHost.addView(root);
+        mainPageScroll.addView(root);
+        rootOverlayHost.addView(mainPageScroll);
         setContentView(rootOverlayHost);
     }
 
@@ -452,7 +476,7 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    private View makeHeaderVectorChip(int vectorType, View.OnClickListener click) {
+    private View makeHeaderPngChip(int drawableRes, View.OnClickListener click) {
         final FrameLayout box = new FrameLayout(this);
         box.setFocusable(true);
         box.setClickable(true);
@@ -461,16 +485,17 @@ public class MainActivity extends Activity {
         final GradientDrawable focused = makeRoundedDrawable(COL_WHITE, COL_WHITE, 1, 999);
         box.setBackground(normal);
 
-        final VectorIcons.IconDrawable icon = VectorIcons.create(vectorType, dp(17), COL_WHITE);
-        ImageView iv = new ImageView(this);
-        iv.setImageDrawable(icon);
-        box.addView(iv, new FrameLayout.LayoutParams(dp(17), dp(17), Gravity.CENTER));
+        final ImageView iv = new ImageView(this);
+        iv.setImageResource(drawableRes);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setColorFilter(COL_WHITE, PorterDuff.Mode.SRC_IN);
+        box.addView(iv, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
 
         box.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 box.setBackground(hasFocus ? focused : normal);
-                icon.setIconColor(hasFocus ? 0xFF050608 : COL_WHITE);
+                iv.setColorFilter(hasFocus ? 0xFF050608 : COL_WHITE, PorterDuff.Mode.SRC_IN);
                 box.animate().scaleX(hasFocus ? 1.08f : 1f).scaleY(hasFocus ? 1.08f : 1f).setDuration(100).start();
             }
         });
@@ -524,6 +549,7 @@ public class MainActivity extends Activity {
         isFilterDrawerOpen = false;
         activeTab = tab;
         refreshNavTabs();
+        if (mainPageScroll != null) mainPageScroll.scrollTo(0, 0);
         if (tab == TAB_HOME) renderHomeTab();
         else if (tab == TAB_CINEMA) renderCinemaTab();
         else if (tab == TAB_STORE) renderStoreTab();
@@ -650,11 +676,6 @@ public class MainActivity extends Activity {
     private void renderHomeTab() {
         contentContainer.removeAllViews();
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setClipChildren(false);
-        scroll.setClipToPadding(false);
-
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setClipChildren(false);
@@ -755,8 +776,7 @@ public class MainActivity extends Activity {
         }
 
         col.addView(allHeader);
-        scroll.addView(col);
-        contentContainer.addView(scroll);
+        contentContainer.addView(col);
 
         if (!heroPool.isEmpty()) {
             bindHeroMovie(heroPool.get(heroIndex % heroPool.size()));
@@ -1093,7 +1113,7 @@ public class MainActivity extends Activity {
                     heroIndex = (heroIndex + 1) % Math.min(heroPool.size(), 18);
                     bindHeroMovie(heroPool.get(heroIndex));
                 } else {
-                    refreshCinemaCatalog(true);
+                    refreshCinemaCatalog(false, true);
                 }
             }
         });
@@ -1151,11 +1171,6 @@ public class MainActivity extends Activity {
     // =========================================================================
     private void renderCinemaTab() {
         contentContainer.removeAllViews();
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-        scroll.setClipChildren(false);
-        scroll.setClipToPadding(false);
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -1235,7 +1250,7 @@ public class MainActivity extends Activity {
         actions.setClipToPadding(false);
 
         // Quick Top Anti-Animation/Anime Toggle (Requested explicitly at the very top!)
-        topNoAnimeBtn = buildIconActionPill(VectorIcons.NO_ANIME, "Sem Desenhos", new View.OnClickListener() {
+        topNoAnimeBtn = buildIconActionPill(R.drawable.ic_vec_noanime, "Sem Desenhos", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 cinemaQuery.excludeAnimationAndAnime = !cinemaQuery.excludeAnimationAndAnime;
@@ -1256,8 +1271,8 @@ public class MainActivity extends Activity {
         topNoAnimeLabel = (TextView) topNoAnimeBtn.findViewWithTag("pill_label");
         actions.addView(topNoAnimeBtn);
 
-        // Search Button (Vector Magnifier)
-        View searchBtn = buildIconActionPill(VectorIcons.SEARCH, "Pesquisar", new View.OnClickListener() {
+        // Search Button (Supersampled Magnifier)
+        View searchBtn = buildIconActionPill(R.drawable.ic_vec_search, "Pesquisar", new View.OnClickListener() {
             @Override public void onClick(View v) { showCinemaSearchDialog(); }
         }, false);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
@@ -1280,8 +1295,8 @@ public class MainActivity extends Activity {
         lLp.leftMargin = dp(8);
         actions.addView(latestBtn, lLp);
 
-        // Custom Filter Dropdown Button (Vector Sliders)
-        cinemaFilterToggleBtn = buildIconActionPill(VectorIcons.SLIDERS, "Filtros", new View.OnClickListener() {
+        // Custom Filter Dropdown Button (Supersampled Sliders)
+        cinemaFilterToggleBtn = buildIconActionPill(R.drawable.ic_vec_sliders, "Filtros", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (isFilterDrawerOpen) closeFilterDrawer();
@@ -1314,19 +1329,17 @@ public class MainActivity extends Activity {
         cinemaGridHolder.setClipChildren(false);
         cinemaGridHolder.setClipToPadding(false);
         col.addView(cinemaGridHolder);
-
-        scroll.addView(col);
-        contentContainer.addView(scroll);
+        contentContainer.addView(col);
 
         refreshCinemaToolbarState();
         if (fullCatalog.isEmpty()) {
-            refreshCinemaCatalog(false);
+            refreshCinemaCatalog(false, false);
         }
         recomputeAndPopulateCinema();
         cinemaCatTabs[cinemaQuery.categoryMode].requestFocus();
     }
 
-    private View buildIconActionPill(int vectorType, String text, View.OnClickListener click, final boolean dynamicActiveState) {
+    private View buildIconActionPill(int drawableRes, String text, View.OnClickListener click, final boolean dynamicActiveState) {
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
@@ -1334,16 +1347,16 @@ public class MainActivity extends Activity {
         box.setFocusable(true);
         box.setClickable(true);
 
-        final VectorIcons.IconDrawable icon = vectorType != 0
-                ? VectorIcons.create(vectorType, dp(15), COL_WHITE) : null;
-        if (icon != null) {
-            ImageView iv = new ImageView(this);
-            iv.setImageDrawable(icon);
+        final ImageView iv = drawableRes != 0 ? new ImageView(this) : null;
+        if (iv != null) {
+            iv.setImageResource(drawableRes);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            iv.setColorFilter(COL_WHITE, PorterDuff.Mode.SRC_IN);
             iv.setTag("pill_icon");
             LinearLayout.LayoutParams iLp = new LinearLayout.LayoutParams(dp(15), dp(15));
             iLp.rightMargin = dp(6);
             box.addView(iv, iLp);
-            box.setTag(R.drawable.wolf_mark, icon);
+            box.setTag(R.drawable.wolf_mark, iv);
         }
 
         final TextView tv = new TextView(this);
@@ -1365,7 +1378,7 @@ public class MainActivity extends Activity {
                             ? makeRoundedDrawable(COL_WHITE, COL_WHITE, 1, 999)
                             : makeRoundedDrawable(COL_SURFACE_HI, 0x24FFFFFF, 1, 999));
                     tv.setTextColor(hasFocus ? 0xFF050608 : COL_WHITE);
-                    if (icon != null) icon.setIconColor(hasFocus ? 0xFF050608 : COL_WHITE);
+                    if (iv != null) iv.setColorFilter(hasFocus ? 0xFF050608 : COL_WHITE, PorterDuff.Mode.SRC_IN);
                 }
                 v.animate().scaleX(hasFocus ? 1.05f : 1f).scaleY(hasFocus ? 1.05f : 1f).setDuration(100).start();
             }
@@ -1413,19 +1426,19 @@ public class MainActivity extends Activity {
     }
 
     private void styleHighlightTogglePill(View pill, TextView label, boolean active, boolean focused) {
-        VectorIcons.IconDrawable ic = (VectorIcons.IconDrawable) pill.getTag(R.drawable.wolf_mark);
+        ImageView ic = (ImageView) pill.getTag(R.drawable.wolf_mark);
         if (focused) {
             pill.setBackground(makeRoundedDrawable(COL_WHITE, COL_WHITE, 1, 999));
             label.setTextColor(0xFF050608);
-            if (ic != null) ic.setIconColor(0xFF050608);
+            if (ic != null) ic.setColorFilter(0xFF050608, PorterDuff.Mode.SRC_IN);
         } else if (active) {
             pill.setBackground(makeRoundedDrawable(COL_ACCENT_DARK, COL_ACCENT, 1, 999));
             label.setTextColor(COL_WHITE);
-            if (ic != null) ic.setIconColor(COL_WHITE);
+            if (ic != null) ic.setColorFilter(COL_WHITE, PorterDuff.Mode.SRC_IN);
         } else {
             pill.setBackground(makeRoundedDrawable(COL_SURFACE_HI, 0x24FFFFFF, 1, 999));
             label.setTextColor(COL_MUTED);
-            if (ic != null) ic.setIconColor(COL_MUTED);
+            if (ic != null) ic.setColorFilter(COL_MUTED, PorterDuff.Mode.SRC_IN);
         }
     }
 
@@ -1436,6 +1449,10 @@ public class MainActivity extends Activity {
         if (filterDrawerContainer == null) return;
         if (cinemaQuery.categoryMode == CinemaRepository.MODE_FAVORITES) {
             cinemaQuery.categoryMode = CinemaRepository.MODE_MOVIES;
+        }
+        // When opening custom filters, trigger deep multi-provider load so ALL streamings & IMDb matches are ready!
+        if (!CinemaRepository.isFullProvidersLoaded()) {
+            refreshCinemaCatalog(true, true);
         }
         isSearchMode = false;
         isFilterDrawerOpen = true;
@@ -1828,7 +1845,64 @@ public class MainActivity extends Activity {
             return;
         }
 
-        appendPosterFiveColGrid(cinemaGridHolder, displayedCinema);
+        cinemaRowsContainer = new LinearLayout(this);
+        cinemaRowsContainer.setOrientation(LinearLayout.VERTICAL);
+        cinemaRowsContainer.setClipChildren(false);
+        cinemaRowsContainer.setClipToPadding(false);
+        cinemaGridHolder.addView(cinemaRowsContainer);
+
+        renderedCinemaCount = 0;
+        boolean hasActiveFilter = cinemaQuery.countActiveCustomFilters() > 0 || isSearchMode;
+        if (hasActiveFilter) {
+            // Custom filter active -> show ALL filtered results immediately!
+            appendNextCinemaBatch(displayedCinema.size());
+        } else {
+            // No filter -> fast 20 initial posters on screen + premeditated +10/+10 background prefetch!
+            appendNextCinemaBatch(20);
+        }
+    }
+
+    private void appendNextCinemaBatch(int batchCount) {
+        if (cinemaRowsContainer == null || renderedCinemaCount >= displayedCinema.size()) return;
+
+        int posterH = (col5Width * 3) / 2;
+        int endIdx = Math.min(displayedCinema.size(), renderedCinemaCount + batchCount);
+        LinearLayout row = null;
+
+        for (int i = renderedCinemaCount; i < endIdx; i++) {
+            int colIdx = i % 5;
+            final int rowIdx = i / 5;
+            if (colIdx == 0 || row == null) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setClipChildren(false);
+                row.setClipToPadding(false);
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.bottomMargin = dp(20);
+                cinemaRowsContainer.addView(row, rLp);
+            }
+            View poster = buildPosterTile(displayedCinema.get(i), col5Width, posterH, rowIdx);
+            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(col5Width, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (colIdx > 0) pLp.leftMargin = gridGap;
+            row.addView(poster, pLp);
+        }
+
+        renderedCinemaCount = endIdx;
+        // Premeditated background image prefetch for the NEXT 10 items before user even reaches them!
+        CinemaRepository.prefetchPosters(displayedCinema, renderedCinemaCount, renderedCinemaCount + 10);
+    }
+
+    private void onPosterRowFocused(int focusedRowIdx) {
+        // As soon as user passes the first row (focusedRowIdx >= 1) and gets within 3 rows of bottom, append +10 seamlessly!
+        int totalRenderedRows = (renderedCinemaCount + 4) / 5;
+        if (focusedRowIdx >= 1 && focusedRowIdx >= totalRenderedRows - 3 && renderedCinemaCount < displayedCinema.size()) {
+            appendNextCinemaBatch(10);
+            // If we don't have full deep catalog yet and user scrolled deep, expand catalog quietly in background
+            if (renderedCinemaCount >= displayedCinema.size() - 15 && !CinemaRepository.isFullProvidersLoaded()) {
+                refreshCinemaCatalog(true, true);
+            }
+        }
     }
 
     private void renderCinemaFavoritesAndHistorySection() {
@@ -1899,7 +1973,7 @@ public class MainActivity extends Activity {
     private void appendPosterFiveColGrid(LinearLayout parent, List<CinemaRepository.MediaItem> list) {
         int posterH = (col5Width * 3) / 2;
         LinearLayout row = null;
-        int maxRender = Math.min(list.size(), 160);
+        int maxRender = Math.min(list.size(), 60);
         for (int i = 0; i < maxRender; i++) {
             int colIdx = i % 5;
             if (colIdx == 0) {
@@ -1912,14 +1986,14 @@ public class MainActivity extends Activity {
                 rLp.bottomMargin = dp(20);
                 parent.addView(row, rLp);
             }
-            View poster = buildPosterTile(list.get(i), col5Width, posterH);
+            View poster = buildPosterTile(list.get(i), col5Width, posterH, -1);
             LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(col5Width, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (colIdx > 0) pLp.leftMargin = gridGap;
             row.addView(poster, pLp);
         }
     }
 
-    private View buildPosterTile(final CinemaRepository.MediaItem item, int wPx, int hPx) {
+    private View buildPosterTile(final CinemaRepository.MediaItem item, int wPx, int hPx, final int paginatedRowIdx) {
         LinearLayout wrap = new LinearLayout(this);
         wrap.setOrientation(LinearLayout.VERTICAL);
         wrap.setClipChildren(false);
@@ -2016,6 +2090,9 @@ public class MainActivity extends Activity {
                 v.animate().scaleX(hasFocus ? 1.05f : 1f).scaleY(hasFocus ? 1.05f : 1f).setDuration(115).start();
                 ring.animate().alpha(hasFocus ? 1f : 0f).setDuration(115).start();
                 if (Build.VERSION.SDK_INT >= 21) v.setElevation(hasFocus ? dp(12) : 0f);
+                if (hasFocus && paginatedRowIdx >= 0) {
+                    onPosterRowFocused(paginatedRowIdx);
+                }
             }
         });
         frame.setOnClickListener(new View.OnClickListener() {
@@ -2176,9 +2253,6 @@ public class MainActivity extends Activity {
     private void renderStoreTab() {
         contentContainer.removeAllViews();
 
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
-
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(sidePad, dp(6), sidePad, dp(36));
@@ -2239,8 +2313,7 @@ public class MainActivity extends Activity {
             if (firstCard == null) firstCard = card;
         }
 
-        scroll.addView(col);
-        contentContainer.addView(scroll);
+        contentContainer.addView(col);
         if (firstCard != null) firstCard.requestFocus();
     }
 
@@ -2389,10 +2462,8 @@ public class MainActivity extends Activity {
         dismissModalOverlay();
         activeTab = VIEW_SETTINGS;
         refreshNavTabs();
+        if (mainPageScroll != null) mainPageScroll.scrollTo(0, 0);
         contentContainer.removeAllViews();
-
-        ScrollView scroll = new ScrollView(this);
-        scroll.setVerticalScrollBarEnabled(false);
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
@@ -2491,8 +2562,7 @@ public class MainActivity extends Activity {
                     @Override public void onClick(View v) { startActivity(new Intent(Settings.ACTION_SETTINGS)); }
                 }));
 
-        scroll.addView(col);
-        contentContainer.addView(scroll);
+        contentContainer.addView(col);
         firstRow.requestFocus();
     }
 
@@ -2663,9 +2733,9 @@ public class MainActivity extends Activity {
     // FILE MANAGER VIEW
     // =========================================================================
     private void renderFilesView() {
+        if (mainPageScroll != null) mainPageScroll.scrollTo(0, 0);
         contentContainer.removeAllViews();
 
-        ScrollView scroll = new ScrollView(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setPadding(sidePad, dp(8), sidePad, dp(36));
@@ -2735,8 +2805,7 @@ public class MainActivity extends Activity {
             }
         }
 
-        scroll.addView(col);
-        contentContainer.addView(scroll);
+        contentContainer.addView(col);
         if (first != null) first.requestFocus();
     }
 
@@ -2788,9 +2857,7 @@ public class MainActivity extends Activity {
     }
 
     private String findUnitvInstalledPkg() {
-        return AppCatalog.findInstalledPackage(this,
-                new String[]{"com.unitv.tv", "com.unitv.app", "com.uvtv.app", "com.unitvnet.tv", "com.brasiltv.tv"},
-                "unitv");
+        return UnitvAutoNavigator.findInstalledUnitvPackage(this);
     }
 
     private void openItemInUnitv(CinemaRepository.MediaItem item) {
@@ -2798,14 +2865,7 @@ public class MainActivity extends Activity {
         // Record automatically in "Vistos por Ultimo na UniTV"
         CinemaRepository.recordWatchedInUnitv(this, item);
 
-        ClipboardManager cb = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cb != null) cb.setPrimaryClip(ClipData.newPlainText("Filme", item.title));
-
-        String pkg = findUnitvInstalledPkg();
-        if (pkg != null) {
-            Toast.makeText(this, "\"" + item.title + "\" copiado e salvo em Vistos por Ultimo! Abrindo UniTV...", Toast.LENGTH_LONG).show();
-            AppCatalog.launchPackage(this, pkg);
-        } else {
+        if (!UnitvAutoNavigator.launchAndOpenTitle(this, item)) {
             Toast.makeText(this, "Salvo em Vistos por Ultimo! Instale o APK da UniTV pela Loja para abrir direto.", Toast.LENGTH_LONG).show();
             selectTab(TAB_STORE);
         }
