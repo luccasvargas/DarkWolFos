@@ -53,12 +53,14 @@ public class DownloadAndInstall {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                String tag = "";
+                String body = "";
+                String dl = GITHUB_LATEST_DL + "DarkWolFos.apk";
                 try {
                     String json = httpGetText(GITHUB_LATEST_API);
                     JSONObject obj = new JSONObject(json);
-                    final String tag = obj.optString("tag_name", "");
-                    final String body = obj.optString("body", "");
-                    String dl = GITHUB_LATEST_DL + "DarkWolFos.apk";
+                    tag = obj.optString("tag_name", "");
+                    body = obj.optString("body", "");
                     JSONArray assets = obj.optJSONArray("assets");
                     if (assets != null) {
                         for (int i = 0; i < assets.length(); i++) {
@@ -69,19 +71,43 @@ public class DownloadAndInstall {
                             }
                         }
                     }
-                    final String finalDl = dl;
-                    String cleanTag = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
-                    final boolean newer = !cleanTag.isEmpty() && !cleanTag.equals(currentVersion);
-                    MAIN.post(new Runnable() {
-                        @Override public void run() { cb.onReleaseFound(tag, body, finalDl, newer); }
-                    });
-                } catch (final Exception e) {
+                } catch (Exception apiErr) {
+                    // Immune to GitHub REST API 60/hr unauthenticated IP rate-limit: resolve 302 redirect on github.com!
+                    try {
+                        HttpURLConnection c = (HttpURLConnection) new URL("https://github.com/" + GITHUB_REPO + "/releases/latest").openConnection();
+                        c.setInstanceFollowRedirects(false);
+                        c.setConnectTimeout(10000);
+                        c.setReadTimeout(10000);
+                        c.setRequestProperty("User-Agent", UA);
+                        String loc = c.getHeaderField("Location");
+                        c.disconnect();
+                        if (loc != null && loc.contains("/tag/")) {
+                            tag = loc.substring(loc.lastIndexOf("/tag/") + 5).trim();
+                            int q = tag.indexOf('?');
+                            if (q > 0) tag = tag.substring(0, q);
+                            dl = "https://github.com/" + GITHUB_REPO + "/releases/download/" + tag + "/DarkWolFos.apk";
+                            body = "Atualizacao verificada direto via GitHub Releases.";
+                        }
+                    } catch (Exception ignored) {}
+                }
+
+                if (tag == null || tag.isEmpty()) {
                     MAIN.post(new Runnable() {
                         @Override public void run() {
-                            cb.onError("Falha ao consultar GitHub (" + GITHUB_REPO + "): " + e.getMessage());
+                            cb.onError("Nao foi possivel verificar releases em github.com/" + GITHUB_REPO);
                         }
                     });
+                    return;
                 }
+
+                final String finalTag = tag;
+                final String finalBody = body;
+                final String finalDl = dl;
+                String cleanTag = tag.startsWith("v") || tag.startsWith("V") ? tag.substring(1) : tag;
+                final boolean newer = !cleanTag.isEmpty() && !cleanTag.equals(currentVersion);
+                MAIN.post(new Runnable() {
+                    @Override public void run() { cb.onReleaseFound(finalTag, finalBody, finalDl, newer); }
+                });
             }
         }).start();
     }

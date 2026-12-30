@@ -219,8 +219,12 @@ public class UnitvAutoNavigator {
         if (queries.isEmpty()) queries.add(item.title);
         log.add("Candidatos resolvidos: " + queries);
 
-        // 3. Tenta os candidatos (normalmente acerta no 1o em ~4s!)
+        // 3. Tenta os candidatos (normalmente acerta no 1o!)
         for (int qi = 0; qi < queries.size(); qi++) {
+            if (!isAct(pkg, ACT_SEARCH)) {
+                log.add("ABORT: usuario saiu da VodSearchActivity pelo controle");
+                return "Busca interrompida.";
+            }
             String query = queries.get(qi);
             String ascii = toTypingAscii(query);
             if (ascii.isEmpty()) continue;
