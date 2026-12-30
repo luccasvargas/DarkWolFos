@@ -169,7 +169,6 @@ public class MainActivity extends Activity {
         RootController.runStartupFixes(this, new Runnable() {
             @Override public void run() { updateClockAndNet(); }
         });
-        DarkWolfOverlayManager.startGlobalPowerKeyWatcher(getApplicationContext());
 
         refreshCinemaCatalog(false, false);
         handleExternalUnitvIntent(getIntent());
@@ -242,7 +241,9 @@ public class MainActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_F11
                 || keyCode == KeyEvent.KEYCODE_TV_POWER
                 || keyCode == KeyEvent.KEYCODE_POWER) {
-            DarkWolfOverlayManager.onPhysicalPowerKeyPressed(getApplicationContext());
+            Intent i = new Intent(this, PowerMenuActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
             return true;
         }
         return super.onKeyDown(keyCode, event);

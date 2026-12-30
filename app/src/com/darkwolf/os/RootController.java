@@ -98,6 +98,28 @@ public class RootController {
                     sb.append("  sed -i 's/key 69[[:space:]]*F11$/key 69   F11   WAKE/' /vendor/usr/keylayout/Vendor_0001_Product_0001.kl 2>/dev/null\n");
                     sb.append("fi\n");
                     sb.append("/vendor/bin/remotecfg -t /vendor/etc/remote.tab6 2>/dev/null\n");
+                    // Start unbuffered physical IR Power button daemon (getevent -c 2 flushes immediately on press!)
+                    sb.append("cat << 'EOF_PWR' > /data/local/tmp/dw_power_daemon.sh\n");
+                    sb.append("#!/system/bin/sh\n");
+                    sb.append("while true; do\n");
+                    sb.append("  ev=$(getevent -c 2 /dev/input/event1 2>/dev/null)\n");
+                    sb.append("  case \"$ev\" in\n");
+                    sb.append("    *\"0001 0045 00000001\"*|*\"0001 0074 00000001\"*)\n");
+                    sb.append("      pinfo=$(dumpsys power 2>/dev/null | grep -E 'Display Power:|mLastWakeTime=')\n");
+                    sb.append("      if echo \"$pinfo\" | grep -q 'Display Power: state=ON'; then\n");
+                    sb.append("        if ! echo \"$pinfo\" | grep -qE 'mLastWakeTime=.*\\([0-9]{1,3} ms ago\\)'; then\n");
+                    sb.append("          if ! dumpsys window windows 2>/dev/null | grep -q 'com.darkwolf.os.PowerMenuActivity'; then\n");
+                    sb.append("            am start --activity-single-top -f 0x10800000 -n com.darkwolf.os/.PowerMenuActivity >/dev/null 2>&1\n");
+                    sb.append("          fi\n");
+                    sb.append("        fi\n");
+                    sb.append("      fi\n");
+                    sb.append("      ;;\n");
+                    sb.append("  esac\n");
+                    sb.append("done\n");
+                    sb.append("EOF_PWR\n");
+                    sb.append("chmod 755 /data/local/tmp/dw_power_daemon.sh\n");
+                    sb.append("pkill -f dw_power_daemon.sh 2>/dev/null\n");
+                    sb.append("nohup sh /data/local/tmp/dw_power_daemon.sh >/dev/null 2>&1 &\n");
                     if (invertLed) {
                         sb.append(buildLedPolarityCommand(true));
                     }
