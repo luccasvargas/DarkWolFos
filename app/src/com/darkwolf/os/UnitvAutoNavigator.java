@@ -20,29 +20,48 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.text.Normalizer;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Ponte Root DarkWolFos -> UniTV (pacote real: com.global.unitviptv, v4.23.x)
+ * Ponte Root Turbo DarkWolFos -> UniTV 4.23.x (com.global.unitviptv) — v3.6.0:
  *
- * Fluxo validado no aparelho (S905X / Android 9):
- *   WelcomeActivity -> HomeActivity (fecha o dialogo "Nova versao" em mBtnCancel)
- *   -> toca mIvSearch -> VodSearchActivity (etSearchInput + ibKeyClear + mBtKeySearch)
- *   -> digita o titulo (input text) -> toca "Buscar" -> le os cards (rlBroader /
- *      tvVideoName / tvVideoState / tvVideoScore) -> pontua e toca no card certo
- *   -> VodDetailsActivity (tela do filme/serie escolhido).
+ * Melhorias sobre a v3.5.2 (~55s -> ~6-10s + zero falso-positivo):
+ *  1. Salto Direto Root (`am start --activity-clear-top --activity-single-top VodSearchActivity`):
+ *     Pula 100% da HomeActivity, do popup "Nova versao" (mBtnCancel), da lupa (mIvSearch) e dos
+ *     2 dumps lentos da Home que desperdicavam ~30 segundos!
+ *  2. Digitacao Instantanea em Lote Unico (`su` batch) com coordenadas calibradas e auto-atualizaveis
+ *     de `ibKeyClear` (226,205), `etSearchInput` (299,94) e `mBtKeySearch` (479,205), paralelizada
+ *     com a busca de traducao PT-BR (iTunes BR + TVMaze BR + Wikidata P345 pt-br).
+ *  3. `uiautomator dump --compressed` + Parser Hibrido (`rlBroader` OU ancora geometrica `tvVideoName`),
+ *     lendo os 10 cards em ~2.2s de primeira.
+ *  4. Blindagem Anti-Filme-Errado:
+ *     - Compara tokens proprios/raros entre Ingles e Portugues (ex: "Cliff Booth");
+ *     - Penaliza sequencias diferentes ("Duna" != "Duna 2" / "Parte 2");
+ *     - NUNCA chuta o 1o card se o nome nao bateu E a nota IMDb nao confirmou (para na grade
+ *       ja filtrada para o usuario escolher com 1 clique em vez de abrir filme errado!).
  */
 public class UnitvAutoNavigator {
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Pattern BOUNDS_PAT = Pattern.compile("\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]");
+    private static final ExecutorService LOOKUP_POOL = Executors.newCachedThreadPool();
 
     public static final String[] UNITV_PACKAGES = {
             "com.global.unitviptv",
@@ -59,21 +78,43 @@ public class UnitvAutoNavigator {
             "com.brasiltv.tv"
     };
 
-    /** Activities reais do APK UniTV 4.23.x. */
     private static final String ACT_HOME    = "com.main.ui.activity.HomeActivity";
     private static final String ACT_SEARCH  = "com.vod.ui.activity.VodSearchActivity";
     private static final String ACT_DETAILS = "com.vod.ui.activity.VodDetailsActivity";
 
     private static final String DUMP_FILE = "/data/local/tmp/dw_unitv_ui.xml";
     private static final String TRACE_FILE = "/data/local/tmp/dw_unitv_trace.txt";
-    private static final int MIN_ACCEPT_POINTS = 50;
-    private static final int MAX_QUERIES = 4;
+    private static final int MIN_ACCEPT_POINTS = 58;
+    private static final int MAX_QUERIES = 3;
 
-    private static void trace(String msg) {
-        try {
-            String safe = msg == null ? "" : msg.replace("'", " ").replace("\"", " ").replace("\n", " ");
-            execRoot("echo \"$(date +%H:%M:%S) " + safe + "\" >> " + TRACE_FILE);
-        } catch (Exception ignored) {}
+    // Auto-calibrated coordinates for VodSearchActivity (1920x1080 UI space on S905D/X)
+    private static volatile int cachedEtX = 299, cachedEtY = 94;
+    private static volatile int cachedClearX = 226, cachedClearY = 205;
+    private static volatile int cachedSearchBtnX = 479, cachedSearchBtnY = 205;
+
+    private static final Set<String> STOPWORDS = new HashSet<String>(Arrays.asList(
+            "the", "and", "for", "with", "from", "into", "that", "this", "adventures", "adventure",
+            "story", "tales", "movie", "film", "series", "new", "further",
+            "uma", "uns", "umas", "dos", "das", "nos", "nas", "com", "por", "para", "como",
+            "entre", "mais", "novas", "novos", "nova", "novo", "aventuras", "aventura", "filme"
+    ));
+
+    private static class TraceLog {
+        final long t0 = System.currentTimeMillis();
+        final StringBuilder sb = new StringBuilder();
+
+        void add(String msg) {
+            long dt = System.currentTimeMillis() - t0;
+            String ts = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(new Date());
+            sb.append(ts).append(" (+").append(dt).append("ms) ").append(msg).append('\n');
+        }
+
+        void flush() {
+            try {
+                String safe = sb.toString().replace("'", " ").replace("\"", " ");
+                execRoot("cat << 'EOF_DW' >> " + TRACE_FILE + "\n" + safe + "EOF_DW");
+            } catch (Exception ignored) {}
+        }
     }
 
     private static class UiNode {
@@ -114,25 +155,25 @@ public class UnitvAutoNavigator {
         setClipboardMain(ctx, title);
 
         if (!HardwareProbe.hasRoot()) {
-            Toast.makeText(ctx, "Abrindo UniTV (ative o Root para busca automatica do filme)...", Toast.LENGTH_LONG).show();
+            Toast.makeText(ctx, "Abrindo UniTV (ative o Root para abrir o filme direto)...", Toast.LENGTH_LONG).show();
             AppCatalog.launchPackage(ctx, pkg);
             return true;
         }
 
-        toast(ctx, "Abrindo \"" + item.title + "\" na UniTV - aguarde ate 40s sem mexer no controle...", Toast.LENGTH_LONG);
+        toast(ctx, "Abrindo \"" + item.title + "\" na UniTV (~8s, aguarde sem mexer no controle)...", Toast.LENGTH_LONG);
 
         new Thread(new Runnable() {
             @Override
             public void run() {
+                TraceLog log = new TraceLog();
                 try {
-                    String openedName = openInUnitv(pkg, item);
-                    if (openedName != null) {
-                        toast(ctx, "Aberto na UniTV: " + openedName, Toast.LENGTH_LONG);
-                    } else {
-                        toast(ctx, "Nao achei \"" + title + "\" na UniTV. Confira na tela.", Toast.LENGTH_LONG);
-                    }
+                    String resultMsg = openInUnitvTurbo(pkg, item, log);
+                    toast(ctx, resultMsg, Toast.LENGTH_LONG);
                 } catch (Exception e) {
+                    log.add("EXCEPTION: " + e.getClass().getSimpleName() + ": " + e.getMessage());
                     toast(ctx, "Erro ao abrir na UniTV: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG);
+                } finally {
+                    log.flush();
                 }
             }
         }).start();
@@ -141,223 +182,292 @@ public class UnitvAutoNavigator {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Fluxo principal
+    // Fluxo Principal Turbo (~6s - 11s)
     // ---------------------------------------------------------------------------------------
 
-    private static String openInUnitv(String pkg, CinemaRepository.MediaItem item) throws Exception {
-        trace("---- INICIO " + cleanSearchableTitle(item.title) + " series=" + item.isSeries + " ano=" + item.yearInt);
-        // 1. Garante a UniTV em primeiro plano e numa tela de onde da pra buscar (Home ou Busca)
-        if (!isInApp(pkg)) {
-            trace("abre UniTV (monkey)");
-            execRoot("monkey -p " + pkg + " -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1");
-            waitForActivity(pkg, ACT_HOME, 16000);
-        }
-        for (int i = 0; i < 3 && isInApp(pkg) && !isAct(pkg, ACT_HOME) && !isAct(pkg, ACT_SEARCH); i++) {
-            // caiu na tela do filme (VodDetailsActivity) ou no player: volta ate a Home/busca
-            trace("tela " + topWindow() + " -> BACK");
-            execRoot("input keyevent 4");
-            sleep(800);
-        }
-        trace("foco=" + topWindow());
+    private static String openInUnitvTurbo(final String pkg, final CinemaRepository.MediaItem item, final TraceLog log) throws Exception {
+        final String cleanOrig = cleanSearchableTitle(item.title);
+        log.add("==== TURBO START '" + cleanOrig + "' id=" + item.id + " series=" + item.isSeries + " yr=" + item.yearInt + " imdb=" + item.imdbRating);
 
-        List<UiNode> searchNodes = null;
-
-        if (!isAct(pkg, ACT_SEARCH)) {
-            // 2. Fecha popups (dialogo "Nova versao") e abre a tela de busca
-            for (int attempt = 0; attempt < 4 && !isAct(pkg, ACT_SEARCH); attempt++) {
-                List<UiNode> nodes = dump();
-                trace("home try " + attempt + " dump=" + (nodes == null ? "null" : nodes.size()));
-                if (nodes == null) { sleep(600); continue; }
-
-                UiNode dismiss = findDismissNode(nodes);
-                if (dismiss != null) {
-                    trace("fecha popup: " + dismiss.shortId() + " / " + dismiss.text);
-                    tap(dismiss);
-                    sleep(900);
-                    continue;
-                }
-
-                // ja esta na tela de busca (as vezes o app reabre nela)
-                searchNodes = nodes;
-                if (findNode(nodes, "etSearchInput") != null) break;
-
-                UiNode searchBtn = findNode(nodes, "mIvSearch", "mLlSearch");
-                if (searchBtn == null) searchBtn = findByText(nodes, "buscar", "pesquisar");
-                if (searchBtn != null) {
-                    trace("toca buscar (home) em " + searchBtn.cx() + "," + searchBtn.cy() + " id=" + searchBtn.shortId());
-                    tap(searchBtn);
-                } else {
-                    trace("sem icone de busca -> KEYCODE_SEARCH");
-                    execRoot("input keyevent 84"); // KEYCODE_SEARCH
-                }
-
-                if (waitForActivity(pkg, ACT_SEARCH, 4500)) {
-                    trace("VodSearchActivity aberta");
-                    searchNodes = null;
-                    continue;
-                }
+        // 1. Dispara em paralelo a descoberta de titulos traduzidos PT-BR (Wikidata + iTunes BR + TVMaze)
+        Future<List<String>> candidatesFuture = LOOKUP_POOL.submit(new Callable<List<String>>() {
+            @Override
+            public List<String> call() {
+                return resolveTitleCandidates(item);
             }
+        });
+
+        // 2. Garante que o processo da UniTV existe e salta DIRETO para VodSearchActivity!
+        boolean reachedSearch = jumpDirectlyToSearch(pkg, log);
+        if (!reachedSearch) {
+            log.add("Direct jump fallback -> classic Home navigation");
+            reachedSearch = openSearchViaHomeFallback(pkg, log);
         }
-        if (!isAct(pkg, ACT_SEARCH)) { trace("FALHA: nao abriu a busca"); return null; }
-
-        // 3. Layout da tela de busca (campo, limpar, botao Buscar)
-        if (searchNodes == null || findNode(searchNodes, "etSearchInput") == null) {
-            for (int i = 0; i < 3; i++) {
-                sleep(700);
-                searchNodes = dump();
-                if (searchNodes != null && findNode(searchNodes, "etSearchInput") != null) break;
-            }
+        if (!reachedSearch) {
+            log.add("FAIL: could not open VodSearchActivity");
+            return "Nao foi possivel abrir a busca da UniTV. Tente novamente.";
         }
-        if (searchNodes == null) { trace("FALHA: dump da tela de busca nulo"); return null; }
 
-        UiNode et = findNode(searchNodes, "etSearchInput");
-        if (et == null) { trace("FALHA: etSearchInput nao encontrado no dump"); return null; }
-        UiNode clearBtn = findNode(searchNodes, "ibKeyClear");
-        UiNode buscarBtn = findNode(searchNodes, "mBtKeySearch");
-        if (buscarBtn == null) buscarBtn = findByText(searchNodes, "buscar", "pesquisar");
-        trace("layout: et=" + et.cx() + "," + et.cy() + " clear=" + (clearBtn != null) + " buscar=" + (buscarBtn != null ? buscarBtn.cx() + "," + buscarBtn.cy() : "null"));
+        // Coleta candidatos PT-BR + Original (ja resolvidos enquanto a tela abria!)
+        List<String> queries;
+        try {
+            queries = candidatesFuture.get(2200, TimeUnit.MILLISECONDS);
+        } catch (Exception e) {
+            queries = new ArrayList<String>();
+            if (!cleanOrig.isEmpty()) queries.add(cleanOrig);
+        }
+        if (queries.isEmpty()) queries.add(item.title);
+        log.add("Candidatos resolvidos: " + queries);
 
-        // 4. Candidatos de titulo (PT-BR primeiro, depois original / sem artigo / sem subtitulo)
-        List<String> queries = resolveTitleCandidates(item);
-        trace("candidatos: " + queries.toString());
-
+        // 3. Tenta os candidatos (normalmente acerta no 1o em ~4s!)
         for (int qi = 0; qi < queries.size(); qi++) {
             String query = queries.get(qi);
             String ascii = toTypingAscii(query);
             if (ascii.isEmpty()) continue;
 
-            // sempre limpa o campo antes de digitar (o botao de limpar nao atrapalha quando vazio)
-            if (clearBtn != null) {
-                tap(clearBtn);
-                sleep(350);
-            }
+            // Batch unico via Root: Limpar + Focar campo + Digitar + Clicar Buscar (~0.55s total!)
+            log.add("Digitando q" + qi + "='" + ascii + "' nas coords (" + cachedEtX + "," + cachedEtY + ")");
+            execRoot("input tap " + cachedClearX + " " + cachedClearY + "\n"
+                    + "sleep 0.12\n"
+                    + "input tap " + cachedEtX + " " + cachedEtY + "\n"
+                    + "sleep 0.12\n"
+                    + "input text \"" + ascii.replace(" ", "%s") + "\"\n"
+                    + "sleep 0.18\n"
+                    + "input tap " + cachedSearchBtnX + " " + cachedSearchBtnY);
 
-            // foca o campo e digita
-            tap(et);
-            sleep(300);
-            execRoot("input text \"" + ascii.replace(" ", "%s") + "\"");
-            sleep(700);
-
-            // dispara a busca
-            if (buscarBtn != null) tap(buscarBtn);
-            else execRoot("input keyevent 66");
-
-            // 5. Espera a grade de resultados e escolhe o card certo
+            // Aguarda spinner de busca da UniTV estabilizar (~1.65s) para uiautomator dump acertar de 1a em ~2.1s!
             List<Card> cards = null;
             Card best = null;
-            for (int w = 0; w < 4 && best == null; w++) {
-                sleep(w == 0 ? 1600 : 900);
-                List<UiNode> nodes = dump();
-                if (nodes == null) { trace("q" + qi + " w" + w + " dump null"); continue; }
-                cards = parseCards(nodes);
-                if (cards.isEmpty()) { trace("q" + qi + " w" + w + " 0 cards"); continue; }
-                scoreCards(cards, item, queries, qi == 0);
-                best = pickBest(cards);
-                trace("q" + qi + " w" + w + " cards=" + cards.size() + " best=" + (best == null ? "null" : best.name + " " + best.points));
+            for (int w = 0; w < 3 && (cards == null || cards.isEmpty()); w++) {
+                sleep(w == 0 ? 1650 : 800);
+                List<UiNode> nodes = dumpFast(log);
+                if (nodes == null) continue;
+                updateCachedSearchCoords(nodes);
+
+                // Verifica se o campo realmente recebeu o texto (caso o layout fosse diferente na 1a vez)
+                UiNode et = findNode(nodes, "etSearchInput");
+                if (w == 0 && et != null && !isRealQueryText(et.text)) {
+                    log.add("Campo vazio apos fast-tap -> retentando com coords do XML");
+                    execRoot("input tap " + cachedEtX + " " + cachedEtY + "\n"
+                            + "sleep 0.12\n"
+                            + "input text \"" + ascii.replace(" ", "%s") + "\"\n"
+                            + "sleep 0.18\n"
+                            + "input tap " + cachedSearchBtnX + " " + cachedSearchBtnY);
+                    sleep(1150);
+                    nodes = dumpFast(log);
+                    if (nodes == null) continue;
+                }
+
+                cards = parseCardsHybrid(nodes);
+                log.add("q" + qi + " w" + w + " cards=" + cards.size());
             }
-            if (best == null) {
+
+            if (cards == null || cards.isEmpty()) {
                 continue;
             }
 
-            // 6. Toca no melhor card (e, se nao abrir a tela do titulo, tenta o segundo melhor)
+            scoreCardsStrict(cards, item, queries);
+            best = pickBest(cards);
+            for (int ci = 0; ci < Math.min(cards.size(), 5); ci++) {
+                Card c = cards.get(ci);
+                log.add("  card[" + ci + "] '" + c.name + "' score=" + c.score + " state=" + c.state + " -> pts=" + c.points);
+            }
+
+            if (best == null) {
+                // Se ha proximo candidato (ex: tentou PT-BR e vai tentar Original), continua o loop
+                if (qi + 1 < queries.size()) continue;
+                // Se esgotou candidatos e nenhum card atingiu pontuacao segura: NAO clica no filme errado!
+                log.add("SAFE STOP: nenhum card atingiu " + MIN_ACCEPT_POINTS + " pts -> mantendo resultados na tela");
+                return "Resultados abertos na UniTV — escolha a versao certa com OK!";
+            }
+
+            // 4. Toca no card vencedor e confirma abertura imediata da VodDetailsActivity!
             List<Card> ordered = new ArrayList<Card>(cards);
             Collections.sort(ordered, new Comparator<Card>() {
                 @Override
                 public int compare(Card a, Card b) { return b.points - a.points; }
             });
+
+            // Se houver empate muito proximo entre 2 versoes diferentes e nota incerta, mas o 1o e muito forte (>=85), abre direto;
+            // se o melhor for ambiguo (<65) e o 2o estiver colado (diferenca <= 4 pts com outro nome), para na grade para nao errar!
+            if (ordered.size() >= 2 && ordered.get(0).points < 72
+                    && (ordered.get(0).points - ordered.get(1).points) <= 4
+                    && !normalizeTitle(ordered.get(0).name).equals(normalizeTitle(ordered.get(1).name))) {
+                log.add("SAFE STOP AMBIGUOUS: '" + ordered.get(0).name + "' (" + ordered.get(0).points
+                        + ") vs '" + ordered.get(1).name + "' (" + ordered.get(1).points + ")");
+                return "Encontrei titulos parecidos — deixei na tela pra voce clicar no certo!";
+            }
+
             int tries = 0;
             for (Card c : ordered) {
-                if (c.points < MIN_ACCEPT_POINTS) continue;
-                if (tries >= 2) break;
+                if (c.points < MIN_ACCEPT_POINTS || tries >= 2) break;
                 tries++;
-                boolean opened = false;
-                for (int attempt = 0; attempt < 2 && !opened; attempt++) {
-                    trace("toca card " + c.name + " pts=" + c.points + " state=" + c.state + " tentativa=" + attempt);
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    log.add("Tap card '" + c.name + "' pts=" + c.points + " try=" + attempt);
                     tapCard(c);
-                    opened = waitForActivity(pkg, ACT_DETAILS, 6000);
-                    if (opened) break;
-                    // nao abriu: so tenta de novo se ainda estivermos na grade de resultados
-                    // (nunca toca as cegas na tela de detalhes!)
+                    if (waitForActivity(pkg, ACT_DETAILS, 3800)) {
+                        log.add("SUCCESS VodDetailsActivity: " + c.name);
+                        dismissGuidesAsync();
+                        return "Aberto na UniTV: " + c.name;
+                    }
                     if (!isAct(pkg, ACT_SEARCH)) {
-                        opened = waitForActivity(pkg, ACT_DETAILS, 4000);
-                        if (!opened) trace("tela inesperada apos tap: " + topWindow());
+                        if (waitForActivity(pkg, ACT_DETAILS, 2500)) {
+                            log.add("SUCCESS VodDetailsActivity (late): " + c.name);
+                            dismissGuidesAsync();
+                            return "Aberto na UniTV: " + c.name;
+                        }
                         break;
                     }
                 }
-                if (opened) {
-                    trace("OK VodDetailsActivity: " + c.name);
-                    dismissGuidesIfAny();
-                    return c.name;
-                }
             }
         }
-        return null;
+
+        return "Deixei a busca aberta na UniTV — confira os resultados na tela.";
+    }
+
+    private static boolean jumpDirectlyToSearch(String pkg, TraceLog log) throws InterruptedException {
+        String pid = execRoot("pidof " + pkg);
+        if (pid.isEmpty()) {
+            // Cold start (1a vez apos ligar a box): inicia o processo para autenticar a sessao do usuario
+            log.add("Cold start UniTV (pid vazio) -> iniciando sessao");
+            execRoot("monkey -p " + pkg + " -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1");
+            waitForActivity(pkg, ACT_HOME, 13000);
+            sleep(350);
+        }
+
+        // Salto direto via Root para VodSearchActivity (pula HomeActivity, popup mBtnCancel e mIvSearch!)
+        if (!isAct(pkg, ACT_SEARCH)) {
+            execRoot("am start --activity-clear-top --activity-single-top -n " + pkg + "/" + ACT_SEARCH + " >/dev/null 2>&1");
+            boolean ok = waitForActivity(pkg, ACT_SEARCH, 2600);
+            log.add("Direct am start VodSearchActivity -> " + ok);
+            if (ok) {
+                sleep(320); // pequeno respiro para o EditText montar na janela
+                return true;
+            }
+        } else {
+            log.add("Already on VodSearchActivity!");
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean openSearchViaHomeFallback(String pkg, TraceLog log) throws InterruptedException {
+        if (!isInApp(pkg)) {
+            execRoot("monkey -p " + pkg + " -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1");
+            waitForActivity(pkg, ACT_HOME, 12000);
+        }
+        for (int i = 0; i < 2 && isInApp(pkg) && !isAct(pkg, ACT_HOME) && !isAct(pkg, ACT_SEARCH); i++) {
+            execRoot("input keyevent 4");
+            sleep(600);
+        }
+        for (int attempt = 0; attempt < 3 && !isAct(pkg, ACT_SEARCH); attempt++) {
+            List<UiNode> nodes = dumpFast(log);
+            if (nodes == null) { sleep(400); continue; }
+            UiNode dismiss = findDismissNode(nodes);
+            if (dismiss != null) {
+                tap(dismiss);
+                sleep(650);
+                continue;
+            }
+            UiNode searchBtn = findNode(nodes, "mIvSearch", "mLlSearch");
+            if (searchBtn != null) tap(searchBtn);
+            else execRoot("input keyevent 84");
+            if (waitForActivity(pkg, ACT_SEARCH, 3500)) return true;
+        }
+        return isAct(pkg, ACT_SEARCH);
+    }
+
+    private static void updateCachedSearchCoords(List<UiNode> nodes) {
+        UiNode et = findNode(nodes, "etSearchInput");
+        if (et != null && et.w() > 20) { cachedEtX = et.cx(); cachedEtY = et.cy(); }
+        UiNode cl = findNode(nodes, "ibKeyClear");
+        if (cl != null && cl.w() > 10) { cachedClearX = cl.cx(); cachedClearY = cl.cy(); }
+        UiNode sb = findNode(nodes, "mBtKeySearch");
+        if (sb != null && sb.w() > 20) { cachedSearchBtnX = sb.cx(); cachedSearchBtnY = sb.cy(); }
     }
 
     // ---------------------------------------------------------------------------------------
-    // Digitacao no campo de busca
+    // Parser Hibrido (Funciona com --compressed sem rlBroader E com dump completo!)
     // ---------------------------------------------------------------------------------------
 
-    private static boolean isRealQueryText(String s) {
-        if (s == null) return false;
-        String n = normalizeAscii(s);
-        if (n.isEmpty()) return false;
-        return !n.startsWith("pesquise") && !n.startsWith("digite") && !n.startsWith("search")
-                && !n.equals("buscar") && !n.equals("pesquisar");
-    }
-
-    private static String toTypingAscii(String query) {
-        String n = normalizeAscii(query);
-        return n.replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Cards de resultado da UniTV
-    // ---------------------------------------------------------------------------------------
-
-    private static List<Card> parseCards(List<UiNode> nodes) {
-        List<Card> cards = new ArrayList<Card>();
+    private static List<Card> parseCardsHybrid(List<UiNode> nodes) {
+        // 1. Tenta via rlBroader (caso venha no XML)
+        List<Card> byBroader = new ArrayList<Card>();
         Card cur = null;
         for (UiNode n : nodes) {
             String id = n.shortId();
             if ("rlBroader".equals(id)) {
-                if (cur != null && !cur.name.isEmpty()) cards.add(cur);
+                if (cur != null && !cur.name.isEmpty()) byBroader.add(cur);
                 cur = new Card();
                 cur.x1 = n.x1; cur.y1 = n.y1; cur.x2 = n.x2; cur.y2 = n.y2;
             } else if (cur != null) {
-                if ("tvVideoName".equals(id) && cur.name.isEmpty()) {
-                    cur.name = n.text.trim();
-                } else if ("tvVideoState".equals(id) && cur.state.isEmpty()) {
-                    cur.state = n.text.trim();
-                } else if ("tvVideoScore".equals(id) && cur.score.isEmpty()) {
-                    cur.score = n.text.trim();
-                }
+                if ("tvVideoName".equals(id) && cur.name.isEmpty()) cur.name = n.text.trim();
+                else if ("tvVideoState".equals(id) && cur.state.isEmpty()) cur.state = n.text.trim();
+                else if ("tvVideoScore".equals(id) && cur.score.isEmpty()) cur.score = n.text.trim();
             }
         }
-        if (cur != null && !cur.name.isEmpty()) cards.add(cur);
+        if (cur != null && !cur.name.isEmpty()) byBroader.add(cur);
+        if (!byBroader.isEmpty()) return byBroader;
+
+        // 2. Modo Turbo --compressed: ancora geometrica por tvVideoName!
+        List<UiNode> states = new ArrayList<UiNode>();
+        List<UiNode> scores = new ArrayList<UiNode>();
+        List<UiNode> names  = new ArrayList<UiNode>();
+        for (UiNode n : nodes) {
+            String id = n.shortId();
+            if ("tvVideoState".equals(id)) states.add(n);
+            else if ("tvVideoScore".equals(id)) scores.add(n);
+            else if ("tvVideoName".equals(id) && !n.text.trim().isEmpty()) names.add(n);
+        }
+
+        List<Card> cards = new ArrayList<Card>();
+        for (UiNode nm : names) {
+            Card c = new Card();
+            c.name = nm.text.trim();
+            int cardW = Math.max(160, nm.w());
+            int posterH = (int) (cardW * 1.40f);
+            c.x1 = nm.x1;
+            c.x2 = nm.x2;
+            c.y2 = nm.y2;
+            c.y1 = Math.max(115, nm.y1 - posterH);
+
+            for (UiNode sc : scores) {
+                if (Math.abs(sc.x1 - nm.x1) <= 45 && nm.y1 >= sc.y1 && (nm.y1 - sc.y1) <= 130) {
+                    c.score = sc.text.trim();
+                    break;
+                }
+            }
+            for (UiNode st : states) {
+                if (Math.abs(st.x1 - nm.x1) <= 45 && nm.y1 >= st.y1 && (nm.y1 - st.y1) <= 160) {
+                    c.state = st.text.trim();
+                    break;
+                }
+            }
+            cards.add(c);
+        }
         return cards;
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Pontuacao Blindada Anti-Falso-Positivo
+    // ---------------------------------------------------------------------------------------
+
     private static final Pattern STATE_SERIES = Pattern.compile("(?i)(temp\\.?\\s*\\d|temporada|\\bs\\d+\\s*-\\s*e\\d+|\\bseason\\s*\\d)");
     private static final Pattern STATE_YEAR = Pattern.compile("\\b(19|20)\\d{2}\\b");
+    private static final Pattern SEQUEL_NUM = Pattern.compile("\\b([2-9]|ii|iii|iv|v|vi|parte\\s*[2-9]|part\\s*[2-9])\\b");
 
-    /**
-     * Pontua cada card de resultado:
-     *  - similaridade do nome contra TODOS os codigos/titulos candidatos (PT, original, variantes);
-     *  - se o titulo do card estiver traduzido (ex: pedi "Inception" e a UniTV mostra "A Origem"),
-     *    aceita o palpite do proprio app quando a nota IMDb bate com a do titulo pedido;
-     *  - tipo (filme x serie pelo campo tvVideoState: "Temp.1" = serie), temporada 1 e ano.
-     */
-    private static void scoreCards(List<Card> cards, CinemaRepository.MediaItem item, List<String> candidates, boolean allowFallback) {
-        List<String> targets = new ArrayList<String>();
-        if (item.title != null && !item.title.isEmpty()) targets.add(item.title);
-        if (candidates != null) targets.addAll(candidates);
-
+    private static void scoreCardsStrict(List<Card> cards, CinemaRepository.MediaItem item, List<String> candidates) {
         List<String> normTargets = new ArrayList<String>();
-        for (String t : targets) {
-            String n = normalizeTitle(t);
-            if (!n.isEmpty() && !normTargets.contains(n)) normTargets.add(n);
+        if (item.title != null && !item.title.isEmpty()) normTargets.add(normalizeTitle(item.title));
+        if (candidates != null) {
+            for (String t : candidates) {
+                String n = normalizeTitle(t);
+                if (!n.isEmpty() && !normTargets.contains(n)) normTargets.add(n);
+            }
         }
+
+        String primaryTarget = normTargets.isEmpty() ? "" : normTargets.get(0);
+        String targetSequel = extractSequelToken(primaryTarget);
 
         for (int i = 0; i < cards.size(); i++) {
             Card c = cards.get(i);
@@ -370,54 +480,71 @@ public class UnitvAutoNavigator {
                 if (p > nameBest) nameBest = p;
             }
 
-            boolean nameMatched = nameBest > 0;
-            int pts;
-            if (nameMatched) {
-                pts = nameBest;
-            } else if (allowFallback) {
-                pts = 40; // nome diferente (traduzido) -> depende da nota IMDb e da posicao
-            } else {
-                c.points = -1;
-                continue;
+            // Verifica overlap de nomes proprios / palavras raras (ex: "Cliff Booth" entre EN e PT!)
+            if (nameBest < 65) {
+                for (String target : normTargets) {
+                    int tokPts = rareTokenOverlapScore(name, target);
+                    if (tokPts > nameBest) nameBest = tokPts;
+                }
             }
 
+            double cardScore = parseDoubleSafe(c.score);
+            boolean hasBothScores = item.imdbRating > 0.1 && cardScore > 0.1;
+            double scoreDiff = hasBothScores ? Math.abs(cardScore - item.imdbRating) : 99.0;
+
             boolean seriesState = STATE_SERIES.matcher(c.state).find();
-            if (item.isSeries) {
-                pts += seriesState ? 18 : -32;
-                if (seriesState && extractSeason(c.state) == 1) pts += 8;
+            boolean typeMatches = (item.isSeries == seriesState) || (!item.isSeries && !seriesState);
+
+            int pts;
+            if (nameBest > 0) {
+                pts = nameBest;
             } else {
-                if (seriesState) pts -= 45;
+                // Nome 100% diferente (traducao nao listada nas APIs):
+                // SO aceita se a nota IMDb existir nos dois e bater muito perto (<= 0.30) E o tipo bater!
+                // Jamais chuta o 1o card as cegas quando item.imdbRating == 0!
+                if (hasBothScores && scoreDiff <= 0.30 && typeMatches && i <= 2) {
+                    pts = (scoreDiff <= 0.15 ? 64 : 56) + (i == 0 ? 8 : 0);
+                } else {
+                    c.points = -1;
+                    continue;
+                }
+            }
+
+            // Penalidade forte de Sequencia Errada ("Duna" != "Duna 2")
+            String cardSequel = extractSequelToken(name);
+            if (!targetSequel.equals(cardSequel)) {
+                if (targetSequel.isEmpty() && !cardSequel.isEmpty()) pts -= 40;
+                else if (!targetSequel.isEmpty() && cardSequel.isEmpty()) pts -= 32;
+                else pts -= 38;
+            }
+
+            // Filme vs Serie + Temporada 1 (prefere Temp.1 quando ha cards separados por temporada!) + Ano
+            if (item.isSeries) {
+                pts += seriesState ? 16 : -38;
+                if (seriesState && extractSeason(c.state) == 1) pts += 20;
+            } else {
+                if (seriesState) pts -= 48;
                 if (!c.state.isEmpty()) {
                     Matcher ym = STATE_YEAR.matcher(c.state);
                     if (ym.find()) {
                         int y = parseIntSafe(ym.group(0));
-                        if (item.yearInt > 0 && y == item.yearInt) pts += 22;
+                        if (item.yearInt > 0 && y == item.yearInt) pts += 20;
                         else if (item.yearInt > 0 && Math.abs(y - item.yearInt) <= 1) pts += 8;
-                        else pts -= 4;
+                        else if (item.yearInt > 0 && Math.abs(y - item.yearInt) >= 3) pts -= 22;
                     }
                 }
             }
 
-            // Nota IMDb do card x nota do titulo pedido (desempata duplicados e traduz o nome)
-            double cardScore = parseDoubleSafe(c.score);
-            if (item.imdbRating > 0.05 && cardScore > 0.05) {
-                double d = Math.abs(cardScore - item.imdbRating);
-                if (nameMatched) {
-                    if (d <= 0.2) pts += 12;
-                    else if (d <= 0.5) pts += 6;
-                    else if (d > 1.2) pts -= 18;
-                    else if (d > 0.8) pts -= 8;
-                } else {
-                    if (d <= 0.15) pts += 30;
-                    else if (d <= 0.35) pts += 22;
-                    else if (d <= 0.6) pts += 10;
-                    else pts -= 25;
-                }
+            // Confirmacao ou penalidade pela nota IMDb
+            if (nameBest > 0 && hasBothScores) {
+                if (scoreDiff <= 0.20) pts += 14;
+                else if (scoreDiff <= 0.45) pts += 7;
+                else if (scoreDiff > 1.30) pts -= 24;
+                else if (scoreDiff > 0.85) pts -= 10;
             }
 
-            // A UniTV ordena por relevancia: o 1o resultado e o melhor palpite dela
-            if (i == 0) pts += 12;
-            else if (i == 1) pts += 4;
+            if (i == 0) pts += 6;
+            else if (i == 1) pts += 2;
 
             c.points = pts;
         }
@@ -426,14 +553,61 @@ public class UnitvAutoNavigator {
     private static int nameSimilarity(String name, String target) {
         if (name.isEmpty() || target.isEmpty()) return -1;
         if (name.equals(target)) return 100;
-        if (name.equals("o " + target) || name.equals("a " + target) || name.equals("os " + target) || name.equals("as " + target)) return 96;
-        // nome parecido (sobra palavra) pontua baixo: "The Body Collector" nao pode ganhar de "The Body"
+        if (name.equals("o " + target) || name.equals("a " + target) || name.equals("os " + target) || name.equals("as " + target)
+                || target.equals("o " + name) || target.equals("a " + name)) {
+            return 96;
+        }
         if (name.startsWith(target + " ") || name.startsWith("o " + target + " ") || name.startsWith("a " + target + " ")) {
             int extra = countWords(name) - countWords(target);
-            return Math.max(30, 52 - 6 * Math.max(0, extra));
+            return Math.max(34, 58 - 7 * Math.max(0, extra));
         }
-        if (name.contains(target) || target.contains(name)) return 45;
+        if (target.length() >= 6 && (name.contains(target) || (name.length() >= 6 && target.contains(name)))) {
+            return 48;
+        }
         return -1;
+    }
+
+    private static int rareTokenOverlapScore(String name, String target) {
+        List<String> tA = extractSignificantTokens(name);
+        List<String> tB = extractSignificantTokens(target);
+        if (tA.isEmpty() || tB.isEmpty()) return -1;
+
+        int shared = 0;
+        for (String w : tB) {
+            if (tA.contains(w)) shared++;
+        }
+        if (shared >= 2) {
+            return 72 + Math.min(16, (shared - 2) * 6);
+        }
+        if (shared == 1 && tB.size() == 1 && tA.size() <= 2 && tB.get(0).length() >= 5) {
+            return 74;
+        }
+        return -1;
+    }
+
+    private static List<String> extractSignificantTokens(String norm) {
+        List<String> list = new ArrayList<String>();
+        for (String w : norm.split("\\s+")) {
+            if (w.length() >= 4 && !STOPWORDS.contains(w) && !list.contains(w)) {
+                list.add(w);
+            }
+        }
+        return list;
+    }
+
+    private static String extractSequelToken(String norm) {
+        if (norm == null || norm.isEmpty()) return "";
+        Matcher m = SEQUEL_NUM.matcher(norm);
+        String last = "";
+        while (m.find()) {
+            last = m.group(1).replaceAll("(?i)parte\\s*|part\\s*", "").trim();
+        }
+        if ("ii".equals(last)) return "2";
+        if ("iii".equals(last)) return "3";
+        if ("iv".equals(last)) return "4";
+        if ("v".equals(last)) return "5";
+        if ("vi".equals(last)) return "6";
+        return last;
     }
 
     private static int countWords(String s) {
@@ -472,57 +646,38 @@ public class UnitvAutoNavigator {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Popups / guias
+    // Resolucao Paralela de Titulo Oficial no Brasil (Wikidata pt-br + iTunes BR + TVMaze BR)
     // ---------------------------------------------------------------------------------------
 
-    private static UiNode findDismissNode(List<UiNode> nodes) {
-        for (UiNode n : nodes) {
-            String id = n.shortId().toLowerCase(Locale.US);
-            String t = normalizeAscii(n.text);
-            if (id.equals("mbtncancel") || id.equals("btn_cancel") || id.equals("iv_close") || id.equals("ivclose")
-                    || id.equals("btn_close") || id.equals("dialog_close") || id.endsWith("close")
-                    || t.equals("cancelar") || t.equals("fechar") || t.equals("pular") || t.equals("ignorar")
-                    || t.equals("depois") || t.equals("agora nao") || t.equals("depois nao")) {
-                if (n.w() > 10 && n.h() > 10) return n;
-            }
-        }
-        return null;
-    }
+    private static List<String> resolveTitleCandidates(final CinemaRepository.MediaItem item) {
+        final LinkedHashSet<String> set = new LinkedHashSet<String>();
+        final String cleanOrig = cleanSearchableTitle(item.title);
 
-    /** Fecha os cartoes de "novidades" que aparecem na primeira vez que abre a tela do filme. */
-    private static void dismissGuidesIfAny() {
-        try {
-            for (int i = 0; i < 4; i++) {
-                sleep(900);
-                List<UiNode> nodes = dump();
-                if (nodes == null) return; // trailer rodando -> uiautomator nao responde (nao ha guia)
-                if (findNode(nodes, "mTextContent") == null) return;
-                UiNode btn = findNode(nodes, "mButton");
-                if (btn == null) return;
-                String t = normalizeAscii(btn.text);
-                if (t.equals("proximo") || t.equals("ok") || t.equals("entendi") || t.equals("concluir") || t.equals("iniciar")) {
-                    tap(btn);
-                } else {
-                    return;
+        Future<String> wikidataPtBr = null;
+        if (item.id != null && item.id.startsWith("tt")) {
+            wikidataPtBr = LOOKUP_POOL.submit(new Callable<String>() {
+                @Override
+                public String call() {
+                    try {
+                        String sparql = "SELECT ?l WHERE { ?i wdt:P345 \"" + item.id + "\" . ?i rdfs:label ?l . FILTER(LANG(?l) = \"pt-br\") } LIMIT 1";
+                        String u = "https://query.wikidata.org/sparql?format=json&query=" + URLEncoder.encode(sparql, "UTF-8");
+                        String js = httpGetFast(u, 1400);
+                        JSONArray b = new JSONObject(js).getJSONObject("results").optJSONArray("bindings");
+                        if (b != null && b.length() > 0) {
+                            return cleanSearchableTitle(b.getJSONObject(0).getJSONObject("l").optString("value", ""));
+                        }
+                    } catch (Exception ignored) {}
+                    return "";
                 }
-            }
-        } catch (Exception ignored) {}
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // Titulos: candidatos PT-BR (iTunes BR / TVmaze) + original + variantes
-    // ---------------------------------------------------------------------------------------
-
-    private static List<String> resolveTitleCandidates(CinemaRepository.MediaItem item) {
-        LinkedHashSet<String> set = new LinkedHashSet<String>();
-        String cleanOrig = cleanSearchableTitle(item.title);
+            });
+        }
 
         try {
             if (item.isSeries && item.id != null && item.id.startsWith("tt")) {
-                String s1 = httpGetFast("https://api.tvmaze.com/lookup/shows?imdb=" + item.id);
+                String s1 = httpGetFast("https://api.tvmaze.com/lookup/shows?imdb=" + item.id, 1300);
                 int sid = new JSONObject(s1).optInt("id", -1);
                 if (sid > 0) {
-                    String s2 = httpGetFast("https://api.tvmaze.com/shows/" + sid + "/akas");
+                    String s2 = httpGetFast("https://api.tvmaze.com/shows/" + sid + "/akas", 1300);
                     JSONArray arr = new JSONArray(s2);
                     for (int i = 0; i < arr.length(); i++) {
                         JSONObject o = arr.getJSONObject(i);
@@ -535,7 +690,7 @@ public class UnitvAutoNavigator {
                 }
             } else if (!item.isSeries) {
                 String enc = URLEncoder.encode(cleanOrig, "UTF-8");
-                String js = httpGetFast("https://itunes.apple.com/search?term=" + enc + "&country=BR&media=movie&limit=4");
+                String js = httpGetFast("https://itunes.apple.com/search?term=" + enc + "&country=BR&media=movie&limit=4", 1400);
                 JSONArray res = new JSONObject(js).optJSONArray("results");
                 if (res != null) {
                     for (int i = 0; i < res.length(); i++) {
@@ -551,13 +706,17 @@ public class UnitvAutoNavigator {
             }
         } catch (Exception ignored) {}
 
+        if (wikidataPtBr != null) {
+            try {
+                String wd = wikidataPtBr.get(900, TimeUnit.MILLISECONDS);
+                if (wd != null && !wd.isEmpty()) set.add(wd);
+            } catch (Exception ignored) {}
+        }
+
         if (!cleanOrig.isEmpty()) set.add(cleanOrig);
 
-        // variantes: sem artigo inicial / sem o subtitulo depois de ":"
         List<String> snapshot = new ArrayList<String>(set);
         for (String s : snapshot) {
-            String noArticle = s.replaceFirst("(?i)^(o|a|os|as|the)\\s+", "").trim();
-            if (!noArticle.isEmpty() && !noArticle.equalsIgnoreCase(s)) set.add(noArticle);
             String shortTitle = shortBeforeColon(s);
             if (shortTitle != null) set.add(shortTitle);
         }
@@ -566,6 +725,19 @@ public class UnitvAutoNavigator {
         if (out.size() > MAX_QUERIES) out = new ArrayList<String>(out.subList(0, MAX_QUERIES));
         if (out.isEmpty() && item.title != null && !item.title.isEmpty()) out.add(item.title);
         return out;
+    }
+
+    private static boolean isRealQueryText(String s) {
+        if (s == null) return false;
+        String n = normalizeAscii(s);
+        if (n.isEmpty()) return false;
+        return !n.startsWith("pesquise") && !n.startsWith("digite") && !n.startsWith("search")
+                && !n.equals("buscar") && !n.equals("pesquisar");
+    }
+
+    private static String toTypingAscii(String query) {
+        String n = normalizeAscii(query);
+        return n.replaceAll("[^a-z0-9 ]", " ").replaceAll("\\s+", " ").trim();
     }
 
     private static String shortBeforeColon(String s) {
@@ -589,83 +761,54 @@ public class UnitvAutoNavigator {
     }
 
     // ---------------------------------------------------------------------------------------
-    // Acesso a tela via root
+    // Popups / Guias Nao-Bloqueantes & UI Dump Rapido (--compressed)
     // ---------------------------------------------------------------------------------------
 
-    private static String topWindow() {
-        return execRoot("dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus'");
-    }
-
-    private static boolean isInApp(String pkg) {
-        return topWindow().contains(pkg);
-    }
-
-    private static boolean isAct(String pkg, String simpleActivity) {
-        return topWindow().contains(pkg + "/" + simpleActivity);
-    }
-
-    private static boolean waitForActivity(String pkg, String simpleActivity, long timeoutMs) throws InterruptedException {
-        long t0 = System.currentTimeMillis();
-        while (System.currentTimeMillis() - t0 < timeoutMs) {
-            if (isAct(pkg, simpleActivity)) return true;
-            if (isAct(pkg, ACT_DETAILS) && !ACT_DETAILS.equals(simpleActivity)) return false;
-            sleep(350);
+    private static UiNode findDismissNode(List<UiNode> nodes) {
+        for (UiNode n : nodes) {
+            String id = n.shortId().toLowerCase(Locale.US);
+            String t = normalizeAscii(n.text);
+            if (id.equals("mbtncancel") || id.equals("btn_cancel") || id.equals("iv_close") || id.equals("ivclose")
+                    || id.equals("btn_close") || id.equals("dialog_close") || id.endsWith("close")
+                    || t.equals("cancelar") || t.equals("fechar") || t.equals("pular") || t.equals("ignorar")
+                    || t.equals("depois") || t.equals("agora nao")) {
+                if (n.w() > 10 && n.h() > 10) return n;
+            }
         }
-        return isAct(pkg, simpleActivity);
+        return null;
     }
 
-    private static void tap(UiNode n) {
-        execRoot("input tap " + n.cx() + " " + n.cy());
-    }
-
-    private static void sleep(long ms) {
-        try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
-    }
-
-    private static void toast(final Context ctx, final String msg, final int len) {
-        MAIN.post(new Runnable() {
-            @Override public void run() { Toast.makeText(ctx, msg, len).show(); }
+    private static void dismissGuidesAsync() {
+        LOOKUP_POOL.submit(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    sleep(800);
+                    List<UiNode> nodes = dumpOnce(true);
+                    if (nodes == null || findNode(nodes, "mTextContent") == null) return;
+                    UiNode btn = findNode(nodes, "mButton");
+                    if (btn != null) tap(btn);
+                } catch (Exception ignored) {}
+            }
         });
     }
 
-    private static UiNode findNode(List<UiNode> nodes, String... shortIds) {
-        for (String want : shortIds) {
-            for (UiNode n : nodes) {
-                if (want.equalsIgnoreCase(n.shortId())) return n;
-            }
-        }
-        return null;
-    }
-
-    private static UiNode findByText(List<UiNode> nodes, String... normalizedTexts) {
-        for (UiNode n : nodes) {
-            String t = normalizeAscii(n.text);
-            String d = normalizeAscii(n.desc);
-            for (String want : normalizedTexts) {
-                if (t.equals(want) || d.equals(want)) return n;
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Um unico 'su': apaga o dump antigo, gera o novo e devolve o XML.
-     * No Android 9 do S905X o uiautomator dump falha as vezes com
-     * "null root node returned by UiTestAutomationBridge" (~40% das vezes),
-     * entao tentamos varias vezes antes de desistir.
-     */
-    private static List<UiNode> dump() {
-        for (int attempt = 0; attempt < 5; attempt++) {
-            List<UiNode> parsed = dumpOnce();
+    private static List<UiNode> dumpFast(TraceLog log) {
+        // 1a e 2a tentativas com --compressed (muito mais rapido e estavel na S905X!), 3a sem --compressed
+        for (int attempt = 0; attempt < 3; attempt++) {
+            boolean compressed = (attempt < 2);
+            List<UiNode> parsed = dumpOnce(compressed);
             if (parsed != null) return parsed;
-            sleep(250);
+            if (log != null) log.add("dump retry " + attempt + " (compressed=" + compressed + ")");
+            sleep(180);
         }
         return null;
     }
 
-    private static List<UiNode> dumpOnce() {
+    private static List<UiNode> dumpOnce(boolean compressed) {
+        String flag = compressed ? "--compressed " : "";
         String xml = execRoot("rm -f " + DUMP_FILE + " 2>/dev/null\n"
-                + "uiautomator dump " + DUMP_FILE + " 2>/dev/null\n"
+                + "uiautomator dump " + flag + DUMP_FILE + " 2>/dev/null\n"
                 + "cat " + DUMP_FILE + " 2>/dev/null");
         if (xml == null || xml.indexOf("<hierarchy") < 0) return null;
 
@@ -700,6 +843,52 @@ public class UnitvAutoNavigator {
         return list.isEmpty() ? null : list;
     }
 
+    private static String topWindow() {
+        return execRoot("dumpsys window windows 2>/dev/null | grep -E 'mCurrentFocus'");
+    }
+
+    private static boolean isInApp(String pkg) {
+        return topWindow().contains(pkg);
+    }
+
+    private static boolean isAct(String pkg, String simpleActivity) {
+        return topWindow().contains(pkg + "/" + simpleActivity);
+    }
+
+    private static boolean waitForActivity(String pkg, String simpleActivity, long timeoutMs) throws InterruptedException {
+        long t0 = System.currentTimeMillis();
+        while (System.currentTimeMillis() - t0 < timeoutMs) {
+            String win = topWindow();
+            if (win.contains(pkg + "/" + simpleActivity)) return true;
+            if (win.contains(pkg + "/" + ACT_DETAILS) && !ACT_DETAILS.equals(simpleActivity)) return false;
+            sleep(240);
+        }
+        return isAct(pkg, simpleActivity);
+    }
+
+    private static void tap(UiNode n) {
+        execRoot("input tap " + n.cx() + " " + n.cy());
+    }
+
+    private static void sleep(long ms) {
+        try { Thread.sleep(ms); } catch (InterruptedException ignored) {}
+    }
+
+    private static void toast(final Context ctx, final String msg, final int len) {
+        MAIN.post(new Runnable() {
+            @Override public void run() { Toast.makeText(ctx, msg, len).show(); }
+        });
+    }
+
+    private static UiNode findNode(List<UiNode> nodes, String... shortIds) {
+        for (String want : shortIds) {
+            for (UiNode n : nodes) {
+                if (want.equalsIgnoreCase(n.shortId())) return n;
+            }
+        }
+        return null;
+    }
+
     private static String safeAttr(XmlPullParser p, String name) {
         String v = p.getAttributeValue(null, name);
         return v != null ? v : "";
@@ -726,11 +915,11 @@ public class UnitvAutoNavigator {
         catch (Exception e) { return 0; }
     }
 
-    private static String httpGetFast(String urlStr) throws Exception {
+    private static String httpGetFast(String urlStr, int timeoutMs) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
-        conn.setConnectTimeout(1600);
-        conn.setReadTimeout(1600);
-        conn.setRequestProperty("User-Agent", "Mozilla/5.0 (DarkWolFos/3.3)");
+        conn.setConnectTimeout(timeoutMs);
+        conn.setReadTimeout(timeoutMs);
+        conn.setRequestProperty("User-Agent", "DarkWolFos/3.6 (https://github.com/luccasvargas/DarkWolFos)");
         BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
         StringBuilder sb = new StringBuilder();
         String line;

@@ -171,6 +171,32 @@ public class MainActivity extends Activity {
         });
 
         refreshCinemaCatalog(false, false);
+        handleExternalUnitvIntent(getIntent());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleExternalUnitvIntent(intent);
+    }
+
+    private void handleExternalUnitvIntent(Intent intent) {
+        if (intent == null || !intent.hasExtra("open_unitv_title")) return;
+        String title = intent.getStringExtra("open_unitv_title");
+        if (title == null || title.isEmpty()) return;
+        String id = intent.hasExtra("open_unitv_id") ? intent.getStringExtra("open_unitv_id") : "";
+        boolean isSeries = intent.getBooleanExtra("open_unitv_series", false);
+        String rel = intent.hasExtra("open_unitv_rel") ? intent.getStringExtra("open_unitv_rel") : "";
+        double imdb = 0.0;
+        try {
+            if (intent.hasExtra("open_unitv_imdb")) imdb = Double.parseDouble(intent.getStringExtra("open_unitv_imdb"));
+        } catch (Exception ignored) {}
+        intent.removeExtra("open_unitv_title");
+        CinemaRepository.MediaItem item = new CinemaRepository.MediaItem(
+                id, title, "", new ArrayList<String>(), new ArrayList<String>(),
+                imdb, rel, "", "", "", isSeries, false, false, 0L);
+        openItemInUnitv(item);
     }
 
     private void computeResponsiveGeometry() {
