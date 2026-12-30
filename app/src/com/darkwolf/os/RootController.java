@@ -83,8 +83,21 @@ public class RootController {
                     sb.append("setprop persist.sys.timezone America/Sao_Paulo 2>/dev/null\n");
                     sb.append("settings put global ntp_server a.st1.ntp.br 2>/dev/null\n");
                     sb.append("settings put global auto_time 1 2>/dev/null\n");
-                    // Configure remote power key to Sleep (Standby) so pressing Power on remote doesn't reboot
                     sb.append("settings put global power_button_suppression 0 2>/dev/null\n");
+                    sb.append("appops set com.darkwolf.os SYSTEM_ALERT_WINDOW allow 2>/dev/null\n");
+                    // Configure custom IR remote (0xad524fb0 -> custom 0x4fb0, scancode 0x52 -> key 69 F11 WAKE)
+                    // so pressing Power on the remote opens DarkWolFos Power Menu when awake and wakes from Standby!
+                    sb.append("setprop persist.vendor.sys.custom_ir_power_key 0xad524fb0 2>/dev/null\n");
+                    sb.append("setprop ubootenv.var.custom_ir_power_key 0xad524fb0 2>/dev/null\n");
+                    sb.append("mount -o rw,remount /vendor 2>/dev/null\n");
+                    sb.append("if [ ! -f /vendor/etc/remote.tab6 ] || ! grep -q '0x4fb0' /vendor/etc/remote.tab6 2>/dev/null; then\n");
+                    sb.append("  printf 'custom_name = darkwolf-remote\\ncustom_code = 0x4fb0\\nrelease_delay = 80\\n\\nkey_begin\\n\\t0x52 69\\nkey_end\\n' > /vendor/etc/remote.tab6 2>/dev/null\n");
+                    sb.append("  chmod 644 /vendor/etc/remote.tab6 2>/dev/null\n");
+                    sb.append("fi\n");
+                    sb.append("if [ -f /vendor/usr/keylayout/Vendor_0001_Product_0001.kl ] && ! grep -q 'F11.*WAKE' /vendor/usr/keylayout/Vendor_0001_Product_0001.kl 2>/dev/null; then\n");
+                    sb.append("  sed -i 's/key 69[[:space:]]*F11$/key 69   F11   WAKE/' /vendor/usr/keylayout/Vendor_0001_Product_0001.kl 2>/dev/null\n");
+                    sb.append("fi\n");
+                    sb.append("/vendor/bin/remotecfg -t /vendor/etc/remote.tab6 2>/dev/null\n");
                     if (invertLed) {
                         sb.append(buildLedPolarityCommand(true));
                     }

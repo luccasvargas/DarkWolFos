@@ -967,6 +967,12 @@ public class CinemaRepository {
     }
 
     // --- Bounded-Pool Downsampled Poster Loader + Premeditated Background Prefetcher ---
+    public static Bitmap getCachedPosterMemoryOnly(String urlStr) {
+        if (urlStr == null || urlStr.isEmpty()) return null;
+        Bitmap hit = IMG_CACHE.get(urlStr);
+        return (hit != null && !hit.isRecycled()) ? hit : null;
+    }
+
     public static void loadPoster(final String urlStr, final ImageCallback cb) {
         if (urlStr == null || urlStr.isEmpty()) return;
         Bitmap hit = IMG_CACHE.get(urlStr);

@@ -166,19 +166,31 @@ public class UnitvAutoNavigator {
             return true;
         }
 
-        toast(ctx, "Abrindo \"" + item.title + "\" na UniTV (~8s, aguarde sem mexer no controle)...", Toast.LENGTH_LONG);
+        final Context appCtx = ctx.getApplicationContext();
+        // Show opaque Apple TV movie loading curtain BEFORE UniTV launches so the manual search is 100% hidden!
+        DarkWolfOverlayManager.showMovieCurtain(appCtx, item);
 
         new Thread(new Runnable() {
             @Override
             public void run() {
                 TraceLog log = new TraceLog();
                 try {
+                    // Ensure overlay permission is granted via Root on first use
+                    execRoot("appops set com.darkwolf.os SYSTEM_ALERT_WINDOW allow 2>/dev/null");
+                    DarkWolfOverlayManager.showMovieCurtain(appCtx, item);
+                    DarkWolfOverlayManager.updateMovieCurtain(22, "Iniciando player...");
+
                     String resultMsg = openInUnitvTurbo(pkg, item, log);
-                    toast(ctx, resultMsg, Toast.LENGTH_LONG);
+                    DarkWolfOverlayManager.updateMovieCurtain(100, "Sessao pronta!");
+                    sleep(260);
+                    if (resultMsg != null && !resultMsg.startsWith("Aberto na UniTV:")) {
+                        toast(appCtx, resultMsg, Toast.LENGTH_LONG);
+                    }
                 } catch (Exception e) {
                     log.add("EXCEPTION: " + e.getClass().getSimpleName() + ": " + e.getMessage());
-                    toast(ctx, "Erro ao abrir na UniTV: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG);
+                    toast(appCtx, "Erro ao abrir na UniTV: " + e.getClass().getSimpleName(), Toast.LENGTH_LONG);
                 } finally {
+                    DarkWolfOverlayManager.hideMovieCurtain(appCtx);
                     log.flush();
                 }
             }
@@ -227,6 +239,7 @@ public class UnitvAutoNavigator {
         if (plan.queries.isEmpty()) plan.queries.add(item.title);
         List<String> queries = plan.queries;
         log.add("Plano resolvido: queries=" + queries + " effectiveImdb=" + plan.effectiveImdb + " dir='" + plan.director + "'");
+        DarkWolfOverlayManager.updateMovieCurtain(54, "Localizando titulo no catalogo...");
 
         // 3. Tenta os candidatos (normalmente acerta no 1o!)
         for (int qi = 0; qi < queries.size(); qi++) {
@@ -309,6 +322,7 @@ public class UnitvAutoNavigator {
             }
 
             int tries = 0;
+            DarkWolfOverlayManager.updateMovieCurtain(86, "Preparando exibicao...");
             for (Card c : ordered) {
                 if (c.points < MIN_ACCEPT_POINTS || tries >= 2) break;
                 tries++;
