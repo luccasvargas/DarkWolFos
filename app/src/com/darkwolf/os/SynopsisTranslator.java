@@ -43,7 +43,9 @@ public class SynopsisTranslator {
     private static final int MAX_DISK_ENTRIES = 450;
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final ExecutorService TRANS_POOL = Executors.newFixedThreadPool(2);
+    // Dedicated high-priority pool for visible UI (Modal, Top Hero & Pick #1) + gentle single-thread queue for background prefetch
+    private static final ExecutorService PRIORITY_POOL = Executors.newFixedThreadPool(2);
+    private static final ExecutorService PREFETCH_POOL = Executors.newSingleThreadExecutor();
     private static final LruCache<String, String> MEM_CACHE = new LruCache<String, String>(600);
     private static final Map<String, String> DISK_MIRROR = Collections.synchronizedMap(new LinkedHashMap<String, String>());
     private static final Set<String> IN_FLIGHT = Collections.synchronizedSet(new HashSet<String>());
@@ -73,6 +75,9 @@ public class SynopsisTranslator {
         return null;
     }
 
+    private static final String CHROME_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+
     public static void translateAsync(final Context ctx, final CinemaRepository.MediaItem item, final Callback cb) {
         if (item == null) {
             if (cb != null) cb.onTranslated("");
@@ -88,7 +93,7 @@ public class SynopsisTranslator {
         final String raw = item.summary != null ? item.summary.trim() : "";
         final String key = makeKey(item);
 
-        TRANS_POOL.submit(new Runnable() {
+        PRIORITY_POOL.submit(new Runnable() {
             @Override
             public void run() {
                 String again = MEM_CACHE.get(key);
@@ -96,44 +101,34 @@ public class SynopsisTranslator {
                     postResult(cb, again);
                     return;
                 }
-
-                String translated = fetchGooglePtBr(raw);
-                if (translated != null && !translated.isEmpty()) {
-                    storeTranslation(appCtx, key, translated);
-                    postResult(cb, translated);
-                } else {
-                    postResult(cb, raw);
+                if (!IN_FLIGHT.add(key)) {
+                    // Wait briefly for the already-running translation of this exact same synopsis
+                    for (int w = 0; w < 12; w++) {
+                        try { Thread.sleep(200); } catch (InterruptedException ignored) {}
+                        String ready = MEM_CACHE.get(key);
+                        if (ready != null && !ready.isEmpty()) {
+                            postResult(cb, ready);
+                            return;
+                        }
+                    }
+                }
+                try {
+                    String translated = translateWithFailover(raw);
+                    if (translated != null && !translated.isEmpty()) {
+                        storeTranslation(appCtx, key, translated);
+                        postResult(cb, translated);
+                    } else {
+                        postResult(cb, raw);
+                    }
+                } finally {
+                    IN_FLIGHT.remove(key);
                 }
             }
         });
     }
 
     public static void prefetchVisibleItems(final Context ctx, final List<CinemaRepository.MediaItem> items, final int maxToPrefetch) {
-        if (ctx == null || items == null || items.isEmpty()) return;
-        final Context appCtx = ctx.getApplicationContext();
-        int queued = 0;
-        for (int i = 0; i < items.size() && queued < maxToPrefetch; i++) {
-            final CinemaRepository.MediaItem m = items.get(i);
-            if (m == null || m.summary == null || m.summary.trim().isEmpty()) continue;
-            if (getInstantPortugueseOrNull(appCtx, m) != null) continue;
-            final String key = makeKey(m);
-            if (!IN_FLIGHT.add(key)) continue;
-            queued++;
-            TRANS_POOL.submit(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        if (MEM_CACHE.get(key) != null) return;
-                        String pt = fetchGooglePtBr(m.summary.trim());
-                        if (pt != null && !pt.isEmpty()) {
-                            storeTranslation(appCtx, key, pt);
-                        }
-                    } finally {
-                        IN_FLIGHT.remove(key);
-                    }
-                }
-            });
-        }
+        // Intentional no-op: on-demand translation (Hero + Top #1 + Detail Modal) avoids burst HTTP 429 rate-limits!
     }
 
     public static boolean isAlreadyPortuguese(String text) {
@@ -192,26 +187,64 @@ public class SynopsisTranslator {
         });
     }
 
-    private static String fetchGooglePtBr(String text) {
+    private static String translateWithFailover(String text) {
         if (text == null || text.isEmpty()) return null;
+        // 1. Primary: Google Chrome Dictionary endpoint (independent quota, fast single-string response)
+        String p1 = fetchClients5PtBr(text, 6500);
+        if (p1 != null && !p1.isEmpty()) return p1;
+
+        // 2. Secondary: Google GTX endpoint
+        String p2 = fetchGoogleGtxPtBr(text, 6500);
+        if (p2 != null && !p2.isEmpty()) return p2;
+
+        // 3. Tertiary independent cloud fallback: MyMemory Translation API
+        return fetchMyMemoryPtBr(text, 7000);
+    }
+
+    private static String fetchClients5PtBr(String text, int timeoutMs) {
+        String trimmed = text.length() > 1400 ? text.substring(0, 1400) : text;
+        HttpURLConnection conn = null;
+        try {
+            String u = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=pt-BR&q="
+                    + URLEncoder.encode(trimmed, "UTF-8");
+            conn = (HttpURLConnection) new URL(u).openConnection();
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", CHROME_UA);
+            if (conn.getResponseCode() != 200) return null;
+
+            String body = readStreamUtf8(conn);
+            JSONArray root = new JSONArray(body);
+            if (root.length() == 0) return null;
+            Object first = root.get(0);
+            String res;
+            if (first instanceof JSONArray) {
+                res = ((JSONArray) first).optString(0, "");
+            } else {
+                res = root.optString(0, "");
+            }
+            res = res.replaceAll("\\s+", " ").trim();
+            return res.isEmpty() ? null : res;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String fetchGoogleGtxPtBr(String text, int timeoutMs) {
         String trimmed = text.length() > 1400 ? text.substring(0, 1400) : text;
         HttpURLConnection conn = null;
         try {
             String u = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=pt-BR&dt=t&q="
                     + URLEncoder.encode(trimmed, "UTF-8");
             conn = (HttpURLConnection) new URL(u).openConnection();
-            conn.setConnectTimeout(4500);
-            conn.setReadTimeout(5500);
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9; DarkWolFos/4.0)");
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", CHROME_UA);
             if (conn.getResponseCode() != 200) return null;
 
-            BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
-            StringBuilder sb = new StringBuilder();
-            String line;
-            while ((line = br.readLine()) != null) sb.append(line);
-            br.close();
-
-            JSONArray root = new JSONArray(sb.toString());
+            JSONArray root = new JSONArray(readStreamUtf8(conn));
             JSONArray chunks = root.optJSONArray(0);
             if (chunks == null || chunks.length() == 0) return null;
 
@@ -228,10 +261,42 @@ public class SynopsisTranslator {
         } catch (Throwable ignored) {
             return null;
         } finally {
-            if (conn != null) {
-                try { conn.disconnect(); } catch (Throwable ignored) {}
-            }
+            if (conn != null) try { conn.disconnect(); } catch (Throwable ignored) {}
         }
+    }
+
+    private static String fetchMyMemoryPtBr(String text, int timeoutMs) {
+        String trimmed = text.length() > 480 ? text.substring(0, 477) + "..." : text;
+        HttpURLConnection conn = null;
+        try {
+            String u = "https://api.mymemory.translated.net/get?langpair=en|pt-BR&q="
+                    + URLEncoder.encode(trimmed, "UTF-8");
+            conn = (HttpURLConnection) new URL(u).openConnection();
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", CHROME_UA);
+            if (conn.getResponseCode() != 200) return null;
+
+            JSONObject root = new JSONObject(readStreamUtf8(conn));
+            JSONObject data = root.optJSONObject("responseData");
+            if (data == null) return null;
+            String res = data.optString("translatedText", "").replaceAll("\\s+", " ").trim();
+            if (res.isEmpty() || res.toUpperCase(Locale.US).contains("MYMEMORY WARNING")) return null;
+            return res;
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String readStreamUtf8(HttpURLConnection conn) throws Exception {
+        BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), "UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line);
+        br.close();
+        return sb.toString();
     }
 
     private static void ensureDiskLoaded(Context ctx) {

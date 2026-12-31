@@ -46,7 +46,7 @@
    - A aba **`Aplicativos`** (2ª aba) concentra exclusivamente os 5 Favoritos fixos e a grade limpa de 5 colunas de aplicativos instalados.
    - As 5 guias editoriais do Cinema seguem a ordem **`Filmes | Series | Kids | Sugestoes | ♥ Favoritos`**:
      - **`Kids`** substitui temas adultos pelo seletor direto **`Todos | Filmes Infantis | Desenhos de Episodios (Series)`**.
-     - **`Sugestoes`** apresenta um diagnóstico do perfil do usuário (temáticas extraídas das sinopses, pares de gêneros e faixa IMDb) seguido de trilhas semânticas com selo `% compativel` em verde-esmeralda (`#34D399`).
+     - **`Sugestoes` (Assinatura Ouro Champagne VIP `#FFDF73` / `#F5B700`):** pílula destacada em dourado brilhante com ícone vetorial `SPARKLE` (`✦`) mesmo em repouso, e layout editorial **Bento Widescreen 16:9** exclusivo (zero capinhas pequenas): **Super Card Nº 1 Full-Width (`848x244dp`)** com cena HD 16:9 e botões diretos, **Vitrine Dupla Panorâmica (`#2` e `#3` em 2 colunas largas `416x216dp`)** e **Trilhas Temáticas em 3 colunas Widescreen 16:9 (`272x164dp`)**.
 
 ```text
 +-------------------------------------------------------------------------+

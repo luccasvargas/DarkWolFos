@@ -76,6 +76,9 @@ public class MainActivity extends Activity {
     private static final int COL_ACCENT      = 0xFF3B82F6;
     private static final int COL_ACCENT_DARK = 0xFF1E3A6E;
     private static final int COL_IMDB_GOLD   = 0xFFF5C518;
+    private static final int COL_GOLD_BRIGHT = 0xFFFFDF73;
+    private static final int COL_GOLD_CORE   = 0xFFF5B700;
+    private static final int COL_GOLD_INK    = 0xFF0C0900;
     private static final int COL_SUCCESS     = 0xFF10B981;
     private static final int COL_HEART_RED   = 0xFFEF4444;
 
@@ -119,9 +122,11 @@ public class MainActivity extends Activity {
     private View topNoAnimeBtn;
     private TextView topNoAnimeLabel;
     private TextView heroWatchBtnTv;
+    private VectorIcons.IconDrawable suggestionsSparkleIc;
     private final TextView[] cinemaCatTabs = new TextView[5];
     private int heroIndex = 0;
     private boolean deepSuggestionsExpandedOnce = false;
+    private int suggestionsRenderSeq = 0;
 
     // Unified full-page ScrollView so the top menu scrolls away cleanly when browsing down!
     private ScrollView mainPageScroll;
@@ -172,6 +177,10 @@ public class MainActivity extends Activity {
         computeResponsiveGeometry();
         requestStoragePerms();
         buildTvOsShell();
+        if (getIntent() != null && getIntent().hasExtra("open_cinema_mode")) {
+            cinemaQuery.categoryMode = getIntent().getIntExtra("open_cinema_mode", CinemaRepository.MODE_MOVIES);
+            getIntent().removeExtra("open_cinema_mode");
+        }
         selectTab(TAB_CINEMA);
 
         RootController.runStartupFixes(this, new Runnable() {
@@ -190,6 +199,11 @@ public class MainActivity extends Activity {
     }
 
     private void handleExternalUnitvIntent(Intent intent) {
+        if (intent != null && intent.hasExtra("open_cinema_mode")) {
+            cinemaQuery.categoryMode = intent.getIntExtra("open_cinema_mode", CinemaRepository.MODE_MOVIES);
+            intent.removeExtra("open_cinema_mode");
+            selectTab(TAB_CINEMA);
+        }
         if (intent == null || !intent.hasExtra("open_unitv_title")) return;
         String title = intent.getStringExtra("open_unitv_title");
         if (title == null || title.isEmpty()) return;
@@ -1313,7 +1327,13 @@ public class MainActivity extends Activity {
             tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             tab.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             tab.setGravity(Gravity.CENTER_VERTICAL);
-            if (i == CinemaRepository.MODE_FAVORITES) {
+            if (i == CinemaRepository.MODE_SUGGESTIONS) {
+                suggestionsSparkleIc = VectorIcons.create(VectorIcons.SPARKLE, dp(13), COL_GOLD_BRIGHT);
+                suggestionsSparkleIc.setBounds(0, 0, dp(13), dp(13));
+                tab.setCompoundDrawables(suggestionsSparkleIc, null, null, null);
+                tab.setCompoundDrawablePadding(dp(5));
+                tab.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            } else if (i == CinemaRepository.MODE_FAVORITES) {
                 VectorIcons.IconDrawable heartIc = VectorIcons.create(VectorIcons.HEART_FILLED, dp(12), COL_HEART_RED);
                 heartIc.setBounds(0, 0, dp(12), dp(12));
                 tab.setCompoundDrawables(heartIc, null, null, null);
@@ -1346,7 +1366,7 @@ public class MainActivity extends Activity {
             tab.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 @Override
                 public void onFocusChange(View v, boolean hasFocus) {
-                    styleCinemaCategoryTab(tab, cinemaQuery.categoryMode == mode, hasFocus);
+                    styleCinemaCategoryTab(tab, mode, cinemaQuery.categoryMode == mode, hasFocus);
                 }
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -1508,7 +1528,37 @@ public class MainActivity extends Activity {
         return box;
     }
 
-    private void styleCinemaCategoryTab(TextView tab, boolean selected, boolean focused) {
+    private void styleCinemaCategoryTab(TextView tab, int mode, boolean selected, boolean focused) {
+        if (mode == CinemaRepository.MODE_SUGGESTIONS) {
+            if (focused) {
+                GradientDrawable goldFocus = new GradientDrawable(
+                        GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{0xFFFFF3B0, 0xFFFFD54F, 0xFFF5B700}
+                );
+                goldFocus.setCornerRadius(dp(999));
+                goldFocus.setStroke(dp(1), 0xFFFFFBEB);
+                tab.setBackground(goldFocus);
+                tab.setTextColor(COL_GOLD_INK);
+                if (suggestionsSparkleIc != null) suggestionsSparkleIc.setIconColor(COL_GOLD_INK);
+            } else if (selected) {
+                GradientDrawable goldActive = new GradientDrawable(
+                        GradientDrawable.Orientation.TL_BR,
+                        new int[]{0xFFFFE074, 0xFFF5B700, 0xFFD99700}
+                );
+                goldActive.setCornerRadius(dp(999));
+                goldActive.setStroke(dp(1), 0xAAFFF3B0);
+                tab.setBackground(goldActive);
+                tab.setTextColor(COL_GOLD_INK);
+                if (suggestionsSparkleIc != null) suggestionsSparkleIc.setIconColor(COL_GOLD_INK);
+            } else {
+                // Gleaming champagne gold signature even at rest so Sugestoes feels distinctly VIP!
+                tab.setBackground(makeRoundedDrawable(0x20F5B700, 0x66FFD86B, 1, 999));
+                tab.setTextColor(COL_GOLD_BRIGHT);
+                if (suggestionsSparkleIc != null) suggestionsSparkleIc.setIconColor(COL_GOLD_BRIGHT);
+            }
+            return;
+        }
+
         if (focused) {
             tab.setBackground(makeRoundedDrawable(COL_WHITE, 0, 0, 999));
             tab.setTextColor(0xFF050608);
@@ -1524,7 +1574,7 @@ public class MainActivity extends Activity {
     private void refreshCinemaToolbarState() {
         for (int i = 0; i < cinemaCatTabs.length; i++) {
             if (cinemaCatTabs[i] != null) {
-                styleCinemaCategoryTab(cinemaCatTabs[i], cinemaQuery.categoryMode == i, cinemaCatTabs[i].hasFocus());
+                styleCinemaCategoryTab(cinemaCatTabs[i], i, cinemaQuery.categoryMode == i, cinemaCatTabs[i].hasFocus());
             }
         }
 
@@ -2295,76 +2345,119 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // INTELLIGENT PERSONALIZED RECOMMENDATIONS VIEW ("Sugestoes")
+    // GOLD VIP EDITORIAL RECOMMENDATIONS VIEW ("✦ Sugestoes") — Widescreen Bento Cinema!
     // =========================================================================
     private void renderCinemaSuggestionsSection() {
-        final RecommendationEngine.ProfileAnalysis analysis = RecommendationEngine.buildRecommendations(
-                this, fullCatalog, cinemaQuery.excludeAnimationAndAnime);
+        if (cinemaGridHolder == null) return;
+        final int seq = ++suggestionsRenderSeq;
 
-        // Trigger deep cloud expansion across user's top genres once so we evaluate 500+ acclaimed titles!
-        if (!deepSuggestionsExpandedOnce) {
-            deepSuggestionsExpandedOnce = true;
-            CinemaRepository.fetchDeepForProfileGenres(this, analysis.topGenresForExpansion, new CinemaRepository.CatalogCallback() {
-                @Override
-                public void onLoaded(List<CinemaRepository.MediaItem> items) {
-                    if (items != null && !items.isEmpty()) {
-                        fullCatalog = items;
-                        if (activeTab == TAB_CINEMA
-                                && cinemaQuery.categoryMode == CinemaRepository.MODE_SUGGESTIONS
-                                && !isSearchMode
-                                && mainPageScroll != null
-                                && mainPageScroll.getScrollY() < dp(80)) {
-                            renderCinemaSuggestionsSection();
-                        }
-                    }
-                }
-
-                @Override public void onError(String message) {}
-            });
+        RecommendationEngine.ProfileAnalysis cached = RecommendationEngine.getLastCachedAnalysis();
+        if (cached != null && !cached.shelves.isEmpty()) {
+            populateSuggestionsUi(cached);
+        } else {
+            cinemaGridHolder.removeAllViews();
+            TextView loadingTv = new TextView(this);
+            loadingTv.setText("Montando sua curadoria Gold personalizada...");
+            loadingTv.setTextColor(COL_GOLD_BRIGHT);
+            loadingTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+            loadingTv.setPadding(dp(4), dp(16), 0, 0);
+            cinemaGridHolder.addView(loadingTv);
         }
 
-        // 1. Taste Profile Diagnostic Card
+        RecommendationEngine.buildRecommendationsAsync(this, fullCatalog, cinemaQuery.excludeAnimationAndAnime,
+                new RecommendationEngine.AnalysisCallback() {
+                    @Override
+                    public void onReady(final RecommendationEngine.ProfileAnalysis analysis) {
+                        if (seq != suggestionsRenderSeq
+                                || activeTab != TAB_CINEMA
+                                || cinemaQuery.categoryMode != CinemaRepository.MODE_SUGGESTIONS
+                                || isSearchMode
+                                || cinemaGridHolder == null) {
+                            return;
+                        }
+                        populateSuggestionsUi(analysis);
+
+                        if (!deepSuggestionsExpandedOnce) {
+                            deepSuggestionsExpandedOnce = true;
+                            CinemaRepository.fetchDeepForProfileGenres(MainActivity.this, analysis.topGenresForExpansion,
+                                    new CinemaRepository.CatalogCallback() {
+                                        @Override
+                                        public void onLoaded(List<CinemaRepository.MediaItem> items) {
+                                            if (items != null && !items.isEmpty()) {
+                                                fullCatalog = items;
+                                                if (activeTab == TAB_CINEMA
+                                                        && cinemaQuery.categoryMode == CinemaRepository.MODE_SUGGESTIONS
+                                                        && !isSearchMode
+                                                        && mainPageScroll != null
+                                                        && mainPageScroll.getScrollY() < dp(80)) {
+                                                    renderCinemaSuggestionsSection();
+                                                }
+                                            }
+                                        }
+
+                                        @Override public void onError(String message) {}
+                                    });
+                        }
+                    }
+                });
+    }
+
+    private void populateSuggestionsUi(final RecommendationEngine.ProfileAnalysis analysis) {
+        if (cinemaGridHolder == null) return;
+        cinemaGridHolder.removeAllViews();
+
+        // 1. Gold VIP Taste DNA Ribbon
         LinearLayout profileCard = new LinearLayout(this);
         profileCard.setOrientation(LinearLayout.HORIZONTAL);
         profileCard.setGravity(Gravity.CENTER_VERTICAL);
         profileCard.setClipChildren(false);
         profileCard.setClipToPadding(false);
-        profileCard.setPadding(dp(20), dp(14), dp(20), dp(14));
-        profileCard.setBackground(makeRoundedDrawable(COL_SURFACE, 0x263B82F6, 1, 16));
+        profileCard.setPadding(dp(18), dp(12), dp(18), dp(12));
+        GradientDrawable dnaBg = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFF1A1508, 0xFF13161F, 0xFF11141B}
+        );
+        dnaBg.setCornerRadius(dp(16));
+        dnaBg.setStroke(dp(1), 0x52FFD86B);
+        profileCard.setBackground(dnaBg);
+
+        FrameLayout crestBox = new FrameLayout(this);
+        crestBox.setBackground(makeRoundedDrawable(0x28F5B700, 0x55FFD86B, 1, 12));
+        ImageView crestIv = new ImageView(this);
+        crestIv.setImageDrawable(VectorIcons.create(VectorIcons.SPARKLE, dp(18), COL_GOLD_BRIGHT));
+        crestBox.addView(crestIv, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
+        LinearLayout.LayoutParams cbLp = new LinearLayout.LayoutParams(dp(38), dp(38));
+        cbLp.rightMargin = dp(14);
+        profileCard.addView(crestBox, cbLp);
 
         LinearLayout pInfo = new LinearLayout(this);
         pInfo.setOrientation(LinearLayout.VERTICAL);
 
-        TextView pEyebrow = new TextView(this);
-        pEyebrow.setText("CURADORIA INTELIGENTE DARKWOLF  •  BASEADA NO QUE VOCE ASSISTE");
-        pEyebrow.setTextColor(COL_ACCENT);
-        pEyebrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        pEyebrow.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        pInfo.addView(pEyebrow);
-
         TextView pHead = new TextView(this);
-        pHead.setText(analysis.headlinePt);
+        pHead.setText("CURADORIA GOLD  •  " + analysis.headlinePt);
         pHead.setTextColor(COL_WHITE);
-        pHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        pHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
         pHead.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        pHead.setPadding(0, dp(3), 0, dp(2));
         pInfo.addView(pHead);
 
         if (!analysis.dnaSummaryPt.isEmpty()) {
             TextView pDna = new TextView(this);
             pDna.setText(analysis.dnaSummaryPt);
-            pDna.setTextColor(COL_MUTED);
+            pDna.setTextColor(COL_GOLD_BRIGHT);
             pDna.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            pDna.setSingleLine(true);
+            pDna.setEllipsize(TextUtils.TruncateAt.END);
+            pDna.setPadding(0, dp(2), 0, 0);
             pInfo.addView(pDna);
         }
 
         profileCard.addView(pInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        View recalcBtn = makeDrawerFilterChip("Atualizar Analise", false, new View.OnClickListener() {
+        View recalcBtn = makeDrawerFilterChip("Recalcular", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 deepSuggestionsExpandedOnce = false;
-                Toast.makeText(MainActivity.this, "Atualizando recomendacoes para seu perfil...", Toast.LENGTH_SHORT).show();
+                Toast.makeText(MainActivity.this, "Atualizando curadoria para seu perfil...", Toast.LENGTH_SHORT).show();
                 renderCinemaSuggestionsSection();
             }
         });
@@ -2375,44 +2468,111 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pcLp.bottomMargin = dp(18);
+        pcLp.bottomMargin = dp(16);
         cinemaGridHolder.addView(profileCard, pcLp);
 
         if (analysis.shelves.isEmpty()) {
             TextView loadingTv = new TextView(this);
-            loadingTv.setText("Analisando tematicas, sinopses e notas IMDb para montar suas sugestoes...");
-            loadingTv.setTextColor(COL_MUTED);
+            loadingTv.setText("Analisando tematicas, sinopses e notas IMDb para montar sua vitrine personalizada...");
+            loadingTv.setTextColor(COL_GOLD_BRIGHT);
             loadingTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
             loadingTv.setPadding(dp(4), dp(12), 0, 0);
             cinemaGridHolder.addView(loadingTv);
             return;
         }
 
-        int posterH = (col5Width * 3) / 2;
+        // Gather global top-3 showcase picks across shelves so the top feels like a luxury editorial Bento layout!
+        List<RecommendationEngine.ScoredRecommendation> vipTop = new ArrayList<RecommendationEngine.ScoredRecommendation>();
+        java.util.Set<String> featuredIds = new java.util.HashSet<String>();
+        for (RecommendationEngine.RecommendationShelf s : analysis.shelves) {
+            for (RecommendationEngine.ScoredRecommendation r : s.items) {
+                if (vipTop.size() >= 3) break;
+                String k = r.item.id + "_" + r.item.title;
+                if (featuredIds.add(k)) {
+                    vipTop.add(r);
+                }
+            }
+            if (vipTop.size() >= 3) break;
+        }
+
         List<CinemaRepository.MediaItem> toPrefetchPt = new ArrayList<CinemaRepository.MediaItem>();
+        for (RecommendationEngine.ScoredRecommendation v : vipTop) toPrefetchPt.add(v.item);
+
+        // 2. HERO SHOWCASE #1 — Full-Width Panoramic 16:9 Cinema Banner (848dp x 244dp)
+        if (!vipTop.isEmpty()) {
+            View top1Hero = buildGoldTop1Billboard(vipTop.get(0));
+            LinearLayout.LayoutParams h1Lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(244));
+            h1Lp.bottomMargin = dp(16);
+            cinemaGridHolder.addView(top1Hero, h1Lp);
+        }
+
+        // 3. DUAL PANORAMIC BENTO ROW — Picks #2 and #3 Side-by-Side (2 Large 16:9 Cards, 416dp x 216dp each!)
+        if (vipTop.size() >= 3) {
+            int col2W = (usableW - gridGap) / 2;
+            int col2H = dp(216);
+            LinearLayout duoRow = new LinearLayout(this);
+            duoRow.setOrientation(LinearLayout.HORIZONTAL);
+            duoRow.setClipChildren(false);
+            duoRow.setClipToPadding(false);
+
+            View card2 = buildWideEditorialSuggestionCard(vipTop.get(1), col2W, col2H, true, "DESTAQUE #2");
+            duoRow.addView(card2, new LinearLayout.LayoutParams(col2W, col2H));
+
+            View card3 = buildWideEditorialSuggestionCard(vipTop.get(2), col2W, col2H, true, "DESTAQUE #3");
+            LinearLayout.LayoutParams c3Lp = new LinearLayout.LayoutParams(col2W, col2H);
+            c3Lp.leftMargin = gridGap;
+            duoRow.addView(card3, c3Lp);
+
+            LinearLayout.LayoutParams drLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            drLp.bottomMargin = dp(22);
+            cinemaGridHolder.addView(duoRow, drLp);
+        }
+
+        // 4. THEMATIC CURATED SHELVES — 3-Column Panoramic Widescreen 16:9 Cards (Zero CD-case small posters!)
+        int col3W = (usableW - gridGap * 2) / 3;
+        int col3H = dp(164);
 
         for (RecommendationEngine.RecommendationShelf shelf : analysis.shelves) {
-            if (shelf.items.isEmpty()) continue;
+            List<RecommendationEngine.ScoredRecommendation> shelfFiltered = new ArrayList<RecommendationEngine.ScoredRecommendation>();
+            for (RecommendationEngine.ScoredRecommendation r : shelf.items) {
+                if (!featuredIds.contains(r.item.id + "_" + r.item.title)) {
+                    shelfFiltered.add(r);
+                }
+            }
+            if (shelfFiltered.isEmpty()) continue;
+
+            LinearLayout headerRow = new LinearLayout(this);
+            headerRow.setOrientation(LinearLayout.HORIZONTAL);
+            headerRow.setGravity(Gravity.CENTER_VERTICAL);
+            headerRow.setPadding(dp(2), dp(4), 0, dp(2));
+
+            ImageView spIc = new ImageView(this);
+            spIc.setImageDrawable(VectorIcons.create(VectorIcons.SPARKLE, dp(14), COL_GOLD_BRIGHT));
+            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(dp(14), dp(14));
+            spLp.rightMargin = dp(7);
+            headerRow.addView(spIc, spLp);
 
             TextView sTitle = new TextView(this);
             sTitle.setText(shelf.title);
             sTitle.setTextColor(COL_WHITE);
-            sTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+            sTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f);
             sTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            sTitle.setPadding(dp(2), dp(4), 0, dp(2));
-            cinemaGridHolder.addView(sTitle);
+            headerRow.addView(sTitle);
+            cinemaGridHolder.addView(headerRow);
 
             TextView sSub = new TextView(this);
             sSub.setText(shelf.subtitle);
             sSub.setTextColor(COL_MUTED);
             sSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            sSub.setPadding(dp(2), 0, 0, dp(10));
+            sSub.setPadding(dp(23), 0, 0, dp(10));
             cinemaGridHolder.addView(sSub);
 
             LinearLayout row = null;
-            int lim = Math.min(shelf.items.size(), 10);
+            int lim = Math.min(shelfFiltered.size(), 9);
             for (int i = 0; i < lim; i++) {
-                int colIdx = i % 5;
+                int colIdx = i % 3;
                 if (colIdx == 0) {
                     row = new LinearLayout(this);
                     row.setOrientation(LinearLayout.HORIZONTAL);
@@ -2420,111 +2580,375 @@ public class MainActivity extends Activity {
                     row.setClipToPadding(false);
                     LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    rLp.bottomMargin = dp(20);
+                    rLp.bottomMargin = dp(16);
                     cinemaGridHolder.addView(row, rLp);
                 }
-                RecommendationEngine.ScoredRecommendation rec = shelf.items.get(i);
-                if (toPrefetchPt.size() < 12) toPrefetchPt.add(rec.item);
-                View tile = buildSuggestionPosterTile(rec, col5Width, posterH);
-                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(col5Width, ViewGroup.LayoutParams.WRAP_CONTENT);
+                RecommendationEngine.ScoredRecommendation rec = shelfFiltered.get(i);
+                if (toPrefetchPt.size() < 14) toPrefetchPt.add(rec.item);
+                View wideCard = buildWideEditorialSuggestionCard(rec, col3W, col3H, false, null);
+                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(col3W, col3H);
                 if (colIdx > 0) pLp.leftMargin = gridGap;
-                row.addView(tile, pLp);
+                row.addView(wideCard, pLp);
             }
         }
 
-        SynopsisTranslator.prefetchVisibleItems(this, toPrefetchPt, 10);
+        SynopsisTranslator.prefetchVisibleItems(this, toPrefetchPt, 12);
     }
 
-    private View buildSuggestionPosterTile(final RecommendationEngine.ScoredRecommendation rec, int wPx, int hPx) {
+    private View buildGoldTop1Billboard(final RecommendationEngine.ScoredRecommendation rec) {
         final CinemaRepository.MediaItem item = rec.item;
-        LinearLayout wrap = new LinearLayout(this);
-        wrap.setOrientation(LinearLayout.VERTICAL);
-        wrap.setClipChildren(false);
-        wrap.setClipToPadding(false);
 
-        FrameLayout frame = new FrameLayout(this);
-        frame.setFocusable(true);
-        frame.setClickable(true);
-        frame.setLayoutParams(new LinearLayout.LayoutParams(wPx, hPx));
-        frame.setBackground(makeRoundedDrawable(COL_SURFACE, 0x18FFFFFF, 1, 14));
-        clipRounded(frame, 14);
+        FrameLayout outer = new FrameLayout(this);
+        outer.setClipChildren(false);
+        outer.setClipToPadding(false);
 
-        final ImageView iv = new ImageView(this);
-        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        frame.addView(iv, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        FrameLayout clipped = new FrameLayout(this);
+        clipped.setBackground(makeRoundedDrawable(0xFF0E1016, 0x66FFD86B, 1, 22));
+        clipRounded(clipped, 22);
 
-        CinemaRepository.loadPoster(item.posterUrl, new CinemaRepository.ImageCallback() {
-            @Override public void onBitmap(Bitmap bmp) { iv.setImageBitmap(bmp); }
+        // Right-side 16:9 HD movie/series scene backdrop
+        final ImageView sceneIv = new ImageView(this);
+        sceneIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        sceneIv.setAlpha(0.92f);
+        FrameLayout.LayoutParams scLp = new FrameLayout.LayoutParams(
+                (int) (usableW * 0.64f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.RIGHT);
+        clipped.addView(sceneIv, scLp);
+
+        // Optional crisp mini-poster fallback holder (only visible if backdrop fallback returns a vertical poster)
+        final ImageView fallbackPosterIv = new ImageView(this);
+        fallbackPosterIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        fallbackPosterIv.setVisibility(View.GONE);
+
+        CinemaRepository.loadWideBackdrop(item, true, new CinemaRepository.ImageCallback() {
+            @Override
+            public void onBitmap(Bitmap bmp) {
+                if (bmp == null) return;
+                if (bmp.getWidth() >= bmp.getHeight()) {
+                    sceneIv.setAlpha(0.94f);
+                    sceneIv.setImageBitmap(bmp);
+                } else {
+                    sceneIv.setAlpha(0.28f);
+                    sceneIv.setImageBitmap(bmp);
+                    fallbackPosterIv.setImageBitmap(bmp);
+                    fallbackPosterIv.setVisibility(View.VISIBLE);
+                }
+            }
         });
 
-        // Top-Left Affinity Match Badge ("96% compativel")
+        // Smooth left-to-right obsidian cinema scrim
+        View scrim = new View(this);
+        scrim.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFF0B0D12, 0xFA0B0D12, 0xCC0B0D12, 0x220B0D12}
+        ));
+        clipped.addView(scrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        FrameLayout.LayoutParams fpLp = new FrameLayout.LayoutParams(dp(122), dp(184), Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        fpLp.rightMargin = dp(28);
+        clipped.addView(fallbackPosterIv, fpLp);
+        clipRounded(fallbackPosterIv, 12);
+
+        outer.addView(clipped, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Left Editorial Content + Direct Action Buttons
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+        content.setPadding(dp(28), dp(20), dp(28), dp(20));
+
+        LinearLayout badgeRow = new LinearLayout(this);
+        badgeRow.setOrientation(LinearLayout.HORIZONTAL);
+        badgeRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView goldPill = new TextView(this);
+        goldPill.setText("ESCOLHA Nº 1  •  " + rec.affinityPercent + "% COMPATIVEL");
+        goldPill.setTextColor(COL_GOLD_INK);
+        goldPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        goldPill.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        goldPill.setPadding(dp(10), dp(4), dp(10), dp(4));
+        GradientDrawable gpBg = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFFFFE57F, 0xFFF5B700}
+        );
+        gpBg.setCornerRadius(dp(999));
+        goldPill.setBackground(gpBg);
+        badgeRow.addView(goldPill);
+
+        StringBuilder metaRight = new StringBuilder("   ");
+        if (!item.imdbText.isEmpty()) metaRight.append("IMDb ★ ").append(item.imdbText).append("   •   ");
+        metaRight.append(item.isSeries ? "SERIE" : "FILME");
+        if (!item.year.isEmpty()) metaRight.append(" • ").append(item.year);
+        String plat = item.getPrimaryPlatform();
+        if (!plat.isEmpty() && !plat.equals(CinemaRepository.PLAT_CINEMA)) {
+            metaRight.append(" • ").append(plat.toUpperCase(Locale.US));
+        }
+
+        TextView metaTv = new TextView(this);
+        metaTv.setText(metaRight.toString());
+        metaTv.setTextColor(COL_GOLD_BRIGHT);
+        metaTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        metaTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        badgeRow.addView(metaTv);
+        content.addView(badgeRow);
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText(item.title);
+        titleTv.setTextColor(COL_WHITE);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f);
+        titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        titleTv.setPadding(0, dp(5), 0, dp(2));
+        content.addView(titleTv);
+
+        TextView whyTv = new TextView(this);
+        whyTv.setText(rec.fullWhyPt);
+        whyTv.setTextColor(0xFFFDE68A);
+        whyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        whyTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        whyTv.setSingleLine(true);
+        whyTv.setEllipsize(TextUtils.TruncateAt.END);
+        content.addView(whyTv);
+
+        final TextView synTv = new TextView(this);
+        synTv.setTextColor(0xFFC4CCD8);
+        synTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        synTv.setMaxLines(2);
+        synTv.setEllipsize(TextUtils.TruncateAt.END);
+        synTv.setPadding(0, dp(5), 0, dp(12));
+        String ptCached = SynopsisTranslator.getInstantPortugueseOrNull(this, item);
+        if (ptCached != null && !ptCached.isEmpty()) {
+            synTv.setText(ptCached);
+        } else if (!item.summary.isEmpty()) {
+            synTv.setText("Traduzindo sinopse...");
+            SynopsisTranslator.translateAsync(this, item, new SynopsisTranslator.Callback() {
+                @Override public void onTranslated(String ptText) { synTv.setText(ptText); }
+            });
+        } else {
+            synTv.setText("Selecionado especialmente para o seu perfil cinematografico.");
+        }
+        content.addView(synTv);
+
+        LinearLayout btns = new LinearLayout(this);
+        btns.setOrientation(LinearLayout.HORIZONTAL);
+        btns.setClipChildren(false);
+        btns.setClipToPadding(false);
+
+        boolean fast = UnitvAutoNavigator.hasFastResumeRoute(this, item);
+        btns.addView(makeGoldVipButton(fast ? "Continuar na UniTV" : "Assistir na UniTV", new View.OnClickListener() {
+            @Override public void onClick(View v) { openItemInUnitv(item); }
+        }));
+
+        TextView detBtn = makeAppleButton("Ver Detalhes", false, new View.OnClickListener() {
+            @Override public void onClick(View v) { showRichMovieModal(item); }
+        });
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dLp.leftMargin = dp(10);
+        btns.addView(detBtn, dLp);
+
+        content.addView(btns);
+        outer.addView(content, new FrameLayout.LayoutParams(
+                (int) (usableW * 0.62f), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.LEFT));
+        return outer;
+    }
+
+    private TextView makeGoldVipButton(String text, View.OnClickListener listener) {
+        final TextView btn = new TextView(this);
+        btn.setText(text);
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        btn.setPadding(dp(20), dp(9), dp(20), dp(9));
+        btn.setFocusable(true);
+        btn.setClickable(true);
+
+        final GradientDrawable normal = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFFFFE27A, 0xFFF5B700}
+        );
+        normal.setCornerRadius(dp(999));
+
+        final GradientDrawable focused = new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0xFFFFF8CC, 0xFFFFDF73}
+        );
+        focused.setCornerRadius(dp(999));
+        focused.setStroke(dp(2), COL_WHITE);
+
+        btn.setBackground(normal);
+        btn.setTextColor(COL_GOLD_INK);
+        btn.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                btn.setBackground(hasFocus ? focused : normal);
+                btn.animate().scaleX(hasFocus ? 1.05f : 1f).scaleY(hasFocus ? 1.05f : 1f).setDuration(105).start();
+            }
+        });
+        if (listener != null) btn.setOnClickListener(listener);
+        return btn;
+    }
+
+    /**
+     * Modern 16:9 Widescreen Editorial Card (used in 2-col Featured Duo & 3-col Panoramic Shelves):
+     * Full-bleed movie scene photography, internal bottom obsidian gradient scrim, overlaid typography,
+     * and gleaming gold focus ring!
+     */
+    private View buildWideEditorialSuggestionCard(final RecommendationEngine.ScoredRecommendation rec,
+                                                  int wPx, int hPx, final boolean isLargeDuo, String rankPrefix) {
+        final CinemaRepository.MediaItem item = rec.item;
+
+        final FrameLayout card = new FrameLayout(this);
+        card.setFocusable(true);
+        card.setClickable(true);
+        card.setBackground(makeRoundedDrawable(0xFF12151E, 0x26FFD86B, 1, isLargeDuo ? 18 : 15));
+        clipRounded(card, isLargeDuo ? 18 : 15);
+
+        final ImageView bgIv = new ImageView(this);
+        bgIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        card.addView(bgIv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        final ImageView portraitInsetIv = new ImageView(this);
+        portraitInsetIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        portraitInsetIv.setVisibility(View.GONE);
+
+        CinemaRepository.loadWideBackdrop(item, isLargeDuo, new CinemaRepository.ImageCallback() {
+            @Override
+            public void onBitmap(Bitmap bmp) {
+                if (bmp == null) return;
+                if (bmp.getWidth() >= bmp.getHeight()) {
+                    bgIv.setAlpha(1.0f);
+                    bgIv.setImageBitmap(bmp);
+                } else {
+                    // Graceful editorial fallback if title only has a vertical poster (never crops heads!)
+                    bgIv.setAlpha(0.26f);
+                    bgIv.setImageBitmap(bmp);
+                    portraitInsetIv.setImageBitmap(bmp);
+                    portraitInsetIv.setVisibility(View.VISIBLE);
+                }
+            }
+        });
+
+        // Bottom-heavy cinematic vignette inside the widescreen card
+        View scrim = new View(this);
+        scrim.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x26050608, 0x6606080C, 0xEB07090E, 0xFA06070B}
+        ));
+        card.addView(scrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        int insetH = (int) (hPx * 0.74f);
+        int insetW = (insetH * 2) / 3;
+        FrameLayout.LayoutParams inLp = new FrameLayout.LayoutParams(insetW, insetH, Gravity.RIGHT | Gravity.CENTER_VERTICAL);
+        inLp.rightMargin = dp(12);
+        card.addView(portraitInsetIv, inLp);
+        clipRounded(portraitInsetIv, 8);
+
+        // Top-Left Gold Match Pill
         TextView mBadge = new TextView(this);
-        mBadge.setText(rec.affinityPercent + "%");
-        mBadge.setTextColor(0xFF34D399);
-        mBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        String badgeLbl = (rankPrefix != null ? rankPrefix + " • " : "") + rec.affinityPercent + "%";
+        if (isLargeDuo) badgeLbl += " PRO SEU GOSTO";
+        mBadge.setText(badgeLbl);
+        mBadge.setTextColor(COL_GOLD_BRIGHT);
+        mBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, isLargeDuo ? 10.5f : 10f);
         mBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        mBadge.setPadding(dp(7), dp(3), dp(7), dp(3));
-        mBadge.setBackground(makeRoundedDrawable(0xE6062E22, 0x6610B981, 1, 999));
+        mBadge.setPadding(dp(9), dp(3), dp(9), dp(3));
+        mBadge.setBackground(makeRoundedDrawable(0xE6191304, 0x88FFD86B, 1, 999));
         FrameLayout.LayoutParams mbLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT);
-        mbLp.setMargins(dp(7), dp(7), 0, 0);
-        frame.addView(mBadge, mbLp);
+        mbLp.setMargins(dp(10), dp(10), 0, 0);
+        card.addView(mBadge, mbLp);
 
-        // Top-Right IMDb Rating Badge
+        // Top-Right IMDb Score Badge
         if (!item.imdbText.isEmpty()) {
             TextView rBadge = new TextView(this);
             rBadge.setText("★ " + item.imdbText);
             rBadge.setTextColor(COL_IMDB_GOLD);
-            rBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            rBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, isLargeDuo ? 10.5f : 10f);
             rBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            rBadge.setPadding(dp(7), dp(3), dp(7), dp(3));
-            rBadge.setBackground(makeRoundedDrawable(0xE008090D, 0x40F5C518, 1, 999));
+            rBadge.setPadding(dp(8), dp(3), dp(8), dp(3));
+            rBadge.setBackground(makeRoundedDrawable(0xE608090D, 0x55F5C518, 1, 999));
             FrameLayout.LayoutParams rbLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.RIGHT);
-            rbLp.setMargins(0, dp(7), dp(7), 0);
-            frame.addView(rBadge, rbLp);
+            rbLp.setMargins(0, dp(10), dp(10), 0);
+            card.addView(rBadge, rbLp);
         }
 
-        final View ring = new View(this);
-        ring.setBackground(makeRoundedDrawable(0x00000000, COL_WHITE, 3, 14));
-        ring.setAlpha(0f);
-        frame.addView(ring, new FrameLayout.LayoutParams(
+        // Bottom Internal Typography Block
+        LinearLayout bottomInfo = new LinearLayout(this);
+        bottomInfo.setOrientation(LinearLayout.VERTICAL);
+        int padH = isLargeDuo ? dp(16) : dp(12);
+        int padB = isLargeDuo ? dp(14) : dp(11);
+        bottomInfo.setPadding(padH, dp(8), padH, padB);
+
+        String themeTag = !rec.shortThemeTag.isEmpty() ? rec.shortThemeTag : item.genreDisplay;
+        StringBuilder eyebrow = new StringBuilder();
+        eyebrow.append(item.isSeries ? "SERIE" : "FILME");
+        if (!item.year.isEmpty()) eyebrow.append(" • ").append(item.year);
+        String plat = item.getPrimaryPlatform();
+        if (!plat.isEmpty() && !plat.equals(CinemaRepository.PLAT_CINEMA)) {
+            eyebrow.append(" • ").append(plat);
+        }
+        eyebrow.append("  •  ").append(themeTag);
+
+        TextView ebTv = new TextView(this);
+        ebTv.setText(eyebrow.toString());
+        ebTv.setTextColor(COL_GOLD_BRIGHT);
+        ebTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, isLargeDuo ? 10.5f : 9.8f);
+        ebTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        ebTv.setSingleLine(true);
+        ebTv.setEllipsize(TextUtils.TruncateAt.END);
+        bottomInfo.addView(ebTv);
+
+        final TextView titleTv = new TextView(this);
+        titleTv.setText(item.title);
+        titleTv.setTextColor(COL_WHITE);
+        titleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, isLargeDuo ? 18f : 14f);
+        titleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        titleTv.setSingleLine(true);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        titleTv.setPadding(0, dp(1), 0, isLargeDuo ? dp(2) : 0);
+        bottomInfo.addView(titleTv);
+
+        if (isLargeDuo && !rec.fullWhyPt.isEmpty()) {
+            TextView whyLine = new TextView(this);
+            whyLine.setText(rec.fullWhyPt);
+            whyLine.setTextColor(0xFFD5DCE6);
+            whyLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            whyLine.setSingleLine(true);
+            whyLine.setEllipsize(TextUtils.TruncateAt.END);
+            bottomInfo.addView(whyLine);
+        }
+
+        card.addView(bottomInfo, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+        // Gleaming Gold Focus Ring
+        final View goldRing = new View(this);
+        goldRing.setBackground(makeRoundedDrawable(0x00000000, COL_GOLD_BRIGHT, 3, isLargeDuo ? 18 : 15));
+        goldRing.setAlpha(0f);
+        card.addView(goldRing, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        wrap.addView(frame);
 
-        TextView t = new TextView(this);
-        t.setText(item.title);
-        t.setTextColor(COL_WHITE);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        t.setSingleLine(true);
-        t.setEllipsize(TextUtils.TruncateAt.END);
-        t.setPadding(dp(2), dp(7), dp(2), 0);
-        wrap.addView(t);
-
-        TextView sub = new TextView(this);
-        String themeLine = !rec.shortThemeTag.isEmpty() ? rec.shortThemeTag : item.genreDisplay;
-        sub.setText((item.isSeries ? "Serie • " : (item.year.isEmpty() ? "" : item.year + " • ")) + themeLine);
-        sub.setTextColor(0xFF7DD3FC);
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
-        sub.setSingleLine(true);
-        sub.setEllipsize(TextUtils.TruncateAt.END);
-        sub.setPadding(dp(2), dp(1), dp(2), 0);
-        wrap.addView(sub);
-
-        frame.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+        card.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
-                v.animate().scaleX(hasFocus ? 1.05f : 1f).scaleY(hasFocus ? 1.05f : 1f).setDuration(115).start();
-                ring.animate().alpha(hasFocus ? 1f : 0f).setDuration(115).start();
-                if (Build.VERSION.SDK_INT >= 21) v.setElevation(hasFocus ? dp(12) : 0f);
+                float sc = isLargeDuo ? 1.028f : 1.04f;
+                v.animate().scaleX(hasFocus ? sc : 1f).scaleY(hasFocus ? sc : 1f).setDuration(115).start();
+                goldRing.animate().alpha(hasFocus ? 1f : 0f).setDuration(115).start();
+                titleTv.setTextColor(hasFocus ? COL_GOLD_BRIGHT : COL_WHITE);
+                if (Build.VERSION.SDK_INT >= 21) v.setElevation(hasFocus ? dp(14) : 0f);
             }
         });
-        frame.setOnClickListener(new View.OnClickListener() {
+        card.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { showRichMovieModal(item); }
         });
-        frame.setOnLongClickListener(new View.OnLongClickListener() {
+        card.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
                 boolean added = CinemaRepository.toggleFavorite(MainActivity.this, item);
@@ -2533,7 +2957,8 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
-        return wrap;
+
+        return card;
     }
 
     private void appendPosterFiveColGrid(LinearLayout parent, List<CinemaRepository.MediaItem> list) {
@@ -2750,16 +3175,32 @@ public class MainActivity extends Activity {
         m2Tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         info.addView(m2Tv);
 
-        // Deep Recommendation Explanation Banner (when opened from Sugestoes or matching taste profile!)
+        // Deep Recommendation Explanation Banner (Gold VIP signature when opened from Sugestoes!)
         RecommendationEngine.ScoredRecommendation recInfo = RecommendationEngine.getExplanationFor(item);
         if (recInfo != null && !recInfo.fullWhyPt.isEmpty()) {
+            LinearLayout whyBox = new LinearLayout(this);
+            whyBox.setOrientation(LinearLayout.HORIZONTAL);
+            whyBox.setGravity(Gravity.CENTER_VERTICAL);
+            whyBox.setPadding(dp(10), dp(5), dp(12), dp(5));
+            whyBox.setBackground(makeRoundedDrawable(0x22F5B700, 0x55FFD86B, 1, 10));
+
+            ImageView spIv = new ImageView(this);
+            spIv.setImageDrawable(VectorIcons.create(VectorIcons.SPARKLE, dp(13), COL_GOLD_BRIGHT));
+            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(dp(13), dp(13));
+            spLp.rightMargin = dp(7);
+            whyBox.addView(spIv, spLp);
+
             TextView whyTv = new TextView(this);
-            whyTv.setText(recInfo.affinityPercent + "% pro seu perfil  •  " + recInfo.fullWhyPt);
-            whyTv.setTextColor(0xFF34D399);
+            whyTv.setText(recInfo.affinityPercent + "% compativel  •  " + recInfo.fullWhyPt);
+            whyTv.setTextColor(COL_GOLD_BRIGHT);
             whyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             whyTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            whyTv.setPadding(0, dp(6), 0, 0);
-            info.addView(whyTv);
+            whyBox.addView(whyTv);
+
+            LinearLayout.LayoutParams wbLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wbLp.topMargin = dp(8);
+            info.addView(whyBox, wbLp);
         }
 
         final TextView descTv = new TextView(this);

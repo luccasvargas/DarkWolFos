@@ -134,6 +134,7 @@ public class CinemaRepository {
         public final String country;
         public final String summary;
         public final String posterUrl;
+        public final String backdropUrl;
         public final boolean isSeries;
         public final boolean isAnimatedOrAnime;
         public final boolean isKidsContent;
@@ -142,6 +143,15 @@ public class CinemaRepository {
         public MediaItem(String id, String title, String creator, List<String> genresPt,
                          List<String> platforms, double imdbRating, String releaseDate,
                          String country, String summary, String posterUrl,
+                         boolean isSeries, boolean isAnimatedOrAnime, boolean isKidsContent,
+                         long lastWatchedAt) {
+            this(id, title, creator, genresPt, platforms, imdbRating, releaseDate,
+                    country, summary, posterUrl, "", isSeries, isAnimatedOrAnime, isKidsContent, lastWatchedAt);
+        }
+
+        public MediaItem(String id, String title, String creator, List<String> genresPt,
+                         List<String> platforms, double imdbRating, String releaseDate,
+                         String country, String summary, String posterUrl, String backdropUrl,
                          boolean isSeries, boolean isAnimatedOrAnime, boolean isKidsContent,
                          long lastWatchedAt) {
             this.id = id != null ? id : "";
@@ -157,6 +167,7 @@ public class CinemaRepository {
             this.country = country != null ? country : "";
             this.summary = summary != null ? summary : "";
             this.posterUrl = posterUrl != null ? posterUrl : "";
+            this.backdropUrl = backdropUrl != null ? backdropUrl : "";
             this.isSeries = isSeries;
             this.isAnimatedOrAnime = isAnimatedOrAnime;
             this.isKidsContent = isKidsContent;
@@ -173,6 +184,20 @@ public class CinemaRepository {
 
         public String getPrimaryPlatform() {
             return platforms.isEmpty() ? "" : platforms.get(0);
+        }
+
+        public String getWideBackdropUrl(boolean highRes) {
+            String sz = highRes ? "medium" : "small";
+            if (!backdropUrl.isEmpty()) {
+                if (!highRes && backdropUrl.contains("/background/medium/")) {
+                    return backdropUrl.replace("/background/medium/", "/background/small/");
+                }
+                return backdropUrl;
+            }
+            if (id.startsWith("tt")) {
+                return "https://images.metahub.space/background/" + sz + "/" + id + "/img";
+            }
+            return "";
         }
     }
 
@@ -883,6 +908,10 @@ public class CinemaRepository {
 
         String country = m.optString("country", "");
         String summary = m.optString("description", "");
+        String backdrop = m.optString("background", "").trim();
+        if (backdrop.isEmpty() && id.startsWith("tt")) {
+            backdrop = "https://images.metahub.space/background/medium/" + id + "/img";
+        }
 
         String creator = "";
         JSONArray dirs = m.optJSONArray("director");
@@ -909,7 +938,7 @@ public class CinemaRepository {
         List<String> plats = new ArrayList<String>();
         if (platform != null && !platform.isEmpty()) plats.add(platform);
 
-        return new MediaItem(id, title, creator, genresPt, plats, imdb, rel, country, summary, poster, isSeries, isAnim, isKids, 0L);
+        return new MediaItem(id, title, creator, genresPt, plats, imdb, rel, country, summary, poster, backdrop, isSeries, isAnim, isKids, 0L);
     }
 
     private static List<MediaItem> parseItunesBrFeed(String json) throws Exception {
@@ -1185,6 +1214,64 @@ public class CinemaRepository {
         }
     }
 
+    /**
+     * Loads a true 16:9 widescreen movie/series scene backdrop (HD for Featured Top cards,
+     * fast 19 KB 480x270 for 3-col cards) with automatic fallback to posterUrl if unavailable.
+     */
+    public static void loadWideBackdrop(final MediaItem item, final boolean highRes, final ImageCallback cb) {
+        if (item == null) return;
+        final String wideUrl = item.getWideBackdropUrl(highRes);
+        if (wideUrl.isEmpty()) {
+            loadPoster(item.posterUrl, cb);
+            return;
+        }
+        Bitmap hit = IMG_CACHE.get(wideUrl);
+        if (hit != null && !hit.isRecycled()) {
+            if (cb != null) cb.onBitmap(hit);
+            return;
+        }
+        POSTER_POOL.submit(new Runnable() {
+            @Override
+            public void run() {
+                Bitmap cachedNow = IMG_CACHE.get(wideUrl);
+                if (cachedNow != null && !cachedNow.isRecycled()) {
+                    if (cb != null) {
+                        final Bitmap b = cachedNow;
+                        MAIN.post(new Runnable() { @Override public void run() { cb.onBitmap(b); } });
+                    }
+                    return;
+                }
+                Bitmap decoded = null;
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new URL(wideUrl).openConnection();
+                    c.setConnectTimeout(7000);
+                    c.setReadTimeout(9000);
+                    c.setRequestProperty("User-Agent", "Mozilla/5.0");
+                    if (c.getResponseCode() == 200) {
+                        InputStream in = c.getInputStream();
+                        BitmapFactory.Options opts = new BitmapFactory.Options();
+                        opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                        opts.inSampleSize = highRes ? 2 : 1; // 960x540 for Featured, 480x270 for 3-col!
+                        decoded = BitmapFactory.decodeStream(in, null, opts);
+                        in.close();
+                    }
+                    c.disconnect();
+                } catch (Throwable ignored) {}
+
+                if (decoded != null) {
+                    final Bitmap finalBmp = decoded;
+                    IMG_CACHE.put(wideUrl, finalBmp);
+                    if (cb != null) {
+                        MAIN.post(new Runnable() { @Override public void run() { cb.onBitmap(finalBmp); } });
+                    }
+                } else {
+                    // Seamless fallback to poster if this title lacks a 16:9 scene on Metahub
+                    loadPoster(item.posterUrl, cb);
+                }
+            }
+        });
+    }
+
     // --- JSON Serialization ---
     private static List<MediaItem> readJsonList(String raw) {
         List<MediaItem> list = new ArrayList<MediaItem>();
@@ -1213,6 +1300,7 @@ public class CinemaRepository {
                         gs, ps, o.optDouble("imdbRating", 0.0),
                         o.optString("releaseDate"), o.optString("country"),
                         o.optString("summary"), o.optString("posterUrl"),
+                        o.optString("backdropUrl", ""),
                         o.optBoolean("isSeries", false),
                         o.optBoolean("isAnimatedOrAnime", false),
                         o.optBoolean("isKidsContent", false),
@@ -1242,6 +1330,7 @@ public class CinemaRepository {
                 o.put("country", m.country);
                 o.put("summary", m.summary);
                 o.put("posterUrl", m.posterUrl);
+                if (!m.backdropUrl.isEmpty()) o.put("backdropUrl", m.backdropUrl);
                 o.put("isSeries", m.isSeries);
                 o.put("isAnimatedOrAnime", m.isAnimatedOrAnime);
                 o.put("isKidsContent", m.isKidsContent);

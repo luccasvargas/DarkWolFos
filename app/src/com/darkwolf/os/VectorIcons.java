@@ -24,6 +24,7 @@ public class VectorIcons {
     public static final int SLIDERS       = 7;
     public static final int NO_ANIME      = 8;
     public static final int STAR_FILLED   = 9;
+    public static final int SPARKLE       = 10;
 
     public static IconDrawable create(int type, int sizePx, int color) {
         return new IconDrawable(type, sizePx, color);
@@ -180,7 +181,27 @@ public class VectorIcons {
                     c.drawPath(star, fillPaint);
                     break;
                 }
+                case SPARKLE: {
+                    // 4-point diamond star with smooth concave waist + tiny accent sparkle at top-right
+                    Path sp = buildFourPointSparkle(cx - s * 0.05f, cy + s * 0.04f, s * 0.44f);
+                    c.drawPath(sp, fillPaint);
+                    Path mini = buildFourPointSparkle(cx + s * 0.30f, cy - s * 0.28f, s * 0.17f);
+                    c.drawPath(mini, fillPaint);
+                    break;
+                }
             }
+        }
+
+        private Path buildFourPointSparkle(float x, float y, float r) {
+            Path p = new Path();
+            float k = r * 0.22f;
+            p.moveTo(x, y - r);
+            p.quadTo(x + k, y - k, x + r, y);
+            p.quadTo(x + k, y + k, x, y + r);
+            p.quadTo(x - k, y + k, x - r, y);
+            p.quadTo(x - k, y - k, x, y - r);
+            p.close();
+            return p;
         }
 
         private Path buildHeartPath(float cx, float cy, float size) {
