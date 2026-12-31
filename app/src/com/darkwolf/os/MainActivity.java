@@ -79,13 +79,13 @@ public class MainActivity extends Activity {
     private static final int COL_SUCCESS     = 0xFF10B981;
     private static final int COL_HEART_RED   = 0xFFEF4444;
 
-    private static final int TAB_HOME      = 0;
-    private static final int TAB_CINEMA    = 1;
+    private static final int TAB_CINEMA    = 0;
+    private static final int TAB_APPS      = 1;
     private static final int TAB_STORE     = 2;
     private static final int VIEW_SETTINGS = 3;
     private static final int VIEW_FILES    = 4;
 
-    private int activeTab = TAB_HOME;
+    private int activeTab = TAB_CINEMA;
     private File currentDir = null;
 
     // Exact responsive geometry (zero side clipping on any TV!)
@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
     private int col5Width;
     private int col5Height;
 
-    // Cinema v3.1 state
+    // Cinema v4.0 state
     private List<CinemaRepository.MediaItem> fullCatalog = new ArrayList<CinemaRepository.MediaItem>();
     private List<CinemaRepository.MediaItem> heroPool = new ArrayList<CinemaRepository.MediaItem>();
     private List<CinemaRepository.MediaItem> displayedCinema = new ArrayList<CinemaRepository.MediaItem>();
@@ -106,16 +106,22 @@ public class MainActivity extends Activity {
     private boolean isFilterDrawerOpen = false;
     private String cinemaStatusMsg = "Carregando catalogo de filmes e series...";
 
+    private FrameLayout cinemaHeroHolder;
+    private CinemaRepository.MediaItem activeHeroItem = null;
+    private boolean userForcedPoolHero = false;
     private LinearLayout cinemaGridHolder;
     private LinearLayout cinemaRowsContainer;
     private int renderedCinemaCount = 0;
     private LinearLayout filterDrawerContainer;
     private View cinemaFilterToggleBtn;
     private TextView cinemaFilterToggleLabel;
+    private View cinemaLatestBtn;
     private View topNoAnimeBtn;
     private TextView topNoAnimeLabel;
-    private final TextView[] cinemaCatTabs = new TextView[4];
+    private TextView heroWatchBtnTv;
+    private final TextView[] cinemaCatTabs = new TextView[5];
     private int heroIndex = 0;
+    private boolean deepSuggestionsExpandedOnce = false;
 
     // Unified full-page ScrollView so the top menu scrolls away cleanly when browsing down!
     private ScrollView mainPageScroll;
@@ -146,11 +152,13 @@ public class MainActivity extends Activity {
     private final Runnable heroRotate = new Runnable() {
         @Override
         public void run() {
-            if (activeTab == TAB_HOME && !heroPool.isEmpty() && activeModalLayer == null) {
+            if (activeTab == TAB_CINEMA && !heroPool.isEmpty() && activeModalLayer == null
+                    && CinemaRepository.getRecentlyWatched(MainActivity.this).isEmpty()
+                    && CinemaRepository.getFavorites(MainActivity.this).isEmpty()) {
                 heroIndex = (heroIndex + 1) % Math.min(heroPool.size(), 15);
-                bindHeroMovie(heroPool.get(heroIndex));
+                bindHeroMovie(heroPool.get(heroIndex), "EM DESTAQUE  •  DARKWOLF CINEMA");
             }
-            uiHandler.postDelayed(this, 12000);
+            uiHandler.postDelayed(this, 14000);
         }
     };
 
@@ -164,7 +172,7 @@ public class MainActivity extends Activity {
         computeResponsiveGeometry();
         requestStoragePerms();
         buildTvOsShell();
-        selectTab(TAB_HOME);
+        selectTab(TAB_CINEMA);
 
         RootController.runStartupFixes(this, new Runnable() {
             @Override public void run() { updateClockAndNet(); }
@@ -222,10 +230,15 @@ public class MainActivity extends Activity {
         RootController.runStartupFixes(this, new Runnable() {
             @Override public void run() { updateClockAndNet(); }
         });
-        if (activeTab == TAB_HOME) renderHomeTab();
+        if (activeTab == TAB_APPS) renderAppsTab();
         else if (activeTab == TAB_STORE) renderStoreTab();
-        else if (activeTab == TAB_CINEMA && cinemaQuery.categoryMode == CinemaRepository.MODE_FAVORITES) {
-            recomputeAndPopulateCinema();
+        else if (activeTab == TAB_CINEMA) {
+            userForcedPoolHero = false;
+            refreshCinemaHeroSpotlight();
+            if (cinemaQuery.categoryMode == CinemaRepository.MODE_FAVORITES
+                    || cinemaQuery.categoryMode == CinemaRepository.MODE_SUGGESTIONS) {
+                recomputeAndPopulateCinema();
+            }
         }
     }
 
@@ -279,21 +292,46 @@ public class MainActivity extends Activity {
             }
             return;
         }
-        if (activeTab != TAB_HOME) {
-            selectTab(TAB_HOME);
+        if (activeTab != TAB_CINEMA) {
+            selectTab(TAB_CINEMA);
         }
     }
 
     private void rebuildHeroPool() {
         heroPool.clear();
         for (CinemaRepository.MediaItem m : fullCatalog) {
-            if (!m.isAnimatedOrAnime && !m.isSeries) {
+            if (!m.isAnimatedOrAnime) {
                 heroPool.add(m);
                 if (heroPool.size() >= 18) break;
             }
         }
         if (heroPool.isEmpty() && !fullCatalog.isEmpty()) {
             heroPool.addAll(fullCatalog.subList(0, Math.min(12, fullCatalog.size())));
+        }
+    }
+
+    private void refreshCinemaHeroSpotlight() {
+        if (cinemaHeroHolder == null) return;
+        boolean showHero = !isFilterDrawerOpen && !isSearchMode
+                && (cinemaQuery.categoryMode == CinemaRepository.MODE_MOVIES
+                || cinemaQuery.categoryMode == CinemaRepository.MODE_SERIES);
+        cinemaHeroHolder.setVisibility(showHero ? View.VISIBLE : View.GONE);
+        if (!showHero) return;
+
+        if (!userForcedPoolHero) {
+            List<CinemaRepository.MediaItem> recent = CinemaRepository.getRecentlyWatched(this);
+            if (!recent.isEmpty()) {
+                bindHeroMovie(recent.get(0), "CONTINUAR ASSISTINDO");
+                return;
+            }
+            List<CinemaRepository.MediaItem> favs = CinemaRepository.getFavorites(this);
+            if (!favs.isEmpty()) {
+                bindHeroMovie(favs.get(0), "NA SUA LISTA");
+                return;
+            }
+        }
+        if (!heroPool.isEmpty()) {
+            bindHeroMovie(heroPool.get(heroIndex % heroPool.size()), "EM DESTAQUE");
         }
     }
 
@@ -304,9 +342,8 @@ public class MainActivity extends Activity {
                 if (items != null && !items.isEmpty()) {
                     fullCatalog = items;
                     rebuildHeroPool();
-                    if (activeTab == TAB_HOME && !heroPool.isEmpty()) {
-                        bindHeroMovie(heroPool.get(heroIndex % heroPool.size()));
-                    } else if (activeTab == TAB_CINEMA && cinemaGridHolder != null) {
+                    if (activeTab == TAB_CINEMA && cinemaGridHolder != null) {
+                        refreshCinemaHeroSpotlight();
                         if (!isSearchMode) {
                             recomputeAndPopulateCinema();
                             if (isFilterDrawerOpen && filterDrawerContainer != null) {
@@ -406,14 +443,14 @@ public class MainActivity extends Activity {
 
         header.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // Center Pill Bar: Inicio | Cinema | Loja
+        // Center Pill Bar: Cinema (default) | Aplicativos | Loja
         LinearLayout pillBar = new LinearLayout(this);
         pillBar.setOrientation(LinearLayout.HORIZONTAL);
         pillBar.setGravity(Gravity.CENTER_VERTICAL);
         pillBar.setPadding(dp(5), dp(4), dp(5), dp(4));
         pillBar.setBackground(makeRoundedDrawable(COL_PILL_BAR, 0x1EFFFFFF, 1, 999));
 
-        String[] labels = {"Inicio", "Cinema", "Loja"};
+        String[] labels = {"Cinema", "Aplicativos", "Loja"};
         for (int i = 0; i < labels.length; i++) {
             final int idx = i;
             final TextView tab = new TextView(this);
@@ -598,8 +635,8 @@ public class MainActivity extends Activity {
         activeTab = tab;
         refreshNavTabs();
         if (mainPageScroll != null) mainPageScroll.scrollTo(0, 0);
-        if (tab == TAB_HOME) renderHomeTab();
-        else if (tab == TAB_CINEMA) renderCinemaTab();
+        if (tab == TAB_CINEMA) renderCinemaTab();
+        else if (tab == TAB_APPS) renderAppsTab();
         else if (tab == TAB_STORE) renderStoreTab();
     }
 
@@ -719,9 +756,9 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 0: HOME — Unclipped Hero Button + Strictly Max 5 Favorites + 5-Col All Apps
+    // TAB 1: APLICATIVOS — Strictly Max 5 Favorites + 5-Col All Apps (Clean & Fast)
     // =========================================================================
-    private void renderHomeTab() {
+    private void renderAppsTab() {
         contentContainer.removeAllViews();
 
         LinearLayout col = new LinearLayout(this);
@@ -730,19 +767,11 @@ public class MainActivity extends Activity {
         col.setClipToPadding(false);
         col.setPadding(0, dp(4), 0, dp(40));
 
-        // 1. Hero Top Shelf (zero clipping on focused white button!)
-        FrameLayout heroHolder = new FrameLayout(this);
-        heroHolder.setPadding(sidePad, 0, sidePad, 0);
-        heroHolder.setClipChildren(false);
-        heroHolder.setClipToPadding(false);
-        heroHolder.addView(buildHeroTopShelf());
-        col.addView(heroHolder);
-
-        // 2. Strictly Capped 5-Slot Favorites Row (NO HorizontalScrollView overflow!)
+        // 1. Strictly Capped 5-Slot Favorites Row (NO HorizontalScrollView overflow!)
         LinearLayout favHeader = new LinearLayout(this);
         favHeader.setOrientation(LinearLayout.HORIZONTAL);
         favHeader.setGravity(Gravity.CENTER_VERTICAL);
-        favHeader.setPadding(sidePad, dp(18), sidePad, dp(8));
+        favHeader.setPadding(sidePad, dp(8), sidePad, dp(8));
 
         TextView favTitle = new TextView(this);
         favTitle.setText("Favoritos");
@@ -826,9 +855,6 @@ public class MainActivity extends Activity {
         col.addView(allHeader);
         contentContainer.addView(col);
 
-        if (!heroPool.isEmpty()) {
-            bindHeroMovie(heroPool.get(heroIndex % heroPool.size()));
-        }
         if (firstFocus != null) firstFocus.requestFocus();
     }
 
@@ -998,7 +1024,7 @@ public class MainActivity extends Activity {
 
     private void tryPinOrPromptReplaceFavorite(final String newPkg, String appLabel) {
         if (AppCatalog.addFavorite(this, newPkg)) {
-            renderHomeTab();
+            renderAppsTab();
             Toast.makeText(this, appLabel + " fixado nos Favoritos!", Toast.LENGTH_SHORT).show();
             return;
         }
@@ -1013,7 +1039,7 @@ public class MainActivity extends Activity {
                     @Override
                     public void onClick(DialogInterface d, int which) {
                         AppCatalog.replaceFavoriteAt(MainActivity.this, which, newPkg);
-                        renderHomeTab();
+                        renderAppsTab();
                     }
                 })
                 .setNegativeButton("Cancelar", null)
@@ -1029,7 +1055,7 @@ public class MainActivity extends Activity {
             opts.add("Remover dos Favoritos");
         } else {
             opts.add("Fixar nos Favoritos (Topo)");
-            opts.add("Ocultar da Tela Inicial");
+            opts.add("Ocultar da Lista de Aplicativos");
         }
         opts.add("Desinstalar Aplicativo");
 
@@ -1043,19 +1069,19 @@ public class MainActivity extends Activity {
                             AppCatalog.launchPackage(MainActivity.this, pkg);
                         } else if (choice.contains("Esquerda")) {
                             AppCatalog.moveFavorite(MainActivity.this, pkg, -1);
-                            renderHomeTab();
+                            renderAppsTab();
                         } else if (choice.contains("Direita")) {
                             AppCatalog.moveFavorite(MainActivity.this, pkg, 1);
-                            renderHomeTab();
+                            renderAppsTab();
                         } else if (choice.contains("Remover dos Favoritos")) {
                             AppCatalog.removeFavorite(MainActivity.this, pkg);
-                            renderHomeTab();
+                            renderAppsTab();
                         } else if (choice.contains("Fixar nos Favoritos")) {
                             tryPinOrPromptReplaceFavorite(pkg, label);
                         } else if (choice.contains("Ocultar")) {
                             AppCatalog.hidePackage(MainActivity.this, pkg);
                             AppCatalog.removeFavorite(MainActivity.this, pkg);
-                            renderHomeTab();
+                            renderAppsTab();
                         } else if (choice.contains("Desinstalar")) {
                             startActivity(new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg)));
                         }
@@ -1065,9 +1091,9 @@ public class MainActivity extends Activity {
     }
 
     private View buildHeroTopShelf() {
-        // Outer hero allows focus scale overflow on child buttons; inner backdropClips clips only the image!
+        // Compact Apple TV Cinema Top Shelf: highlights the exact series/movie user is watching right on startup!
         FrameLayout hero = new FrameLayout(this);
-        hero.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(224)));
+        hero.setLayoutParams(new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(196)));
         hero.setClipChildren(false);
         hero.setClipToPadding(false);
 
@@ -1114,17 +1140,17 @@ public class MainActivity extends Activity {
         heroTitleTv = new TextView(this);
         heroTitleTv.setText("DarkWolFos Cinema");
         heroTitleTv.setTextColor(COL_WHITE);
-        heroTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 28);
+        heroTitleTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 25);
         heroTitleTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         heroTitleTv.setSingleLine(true);
         heroTitleTv.setEllipsize(TextUtils.TruncateAt.END);
-        heroTitleTv.setPadding(0, dp(3), 0, dp(4));
+        heroTitleTv.setPadding(0, dp(2), 0, dp(3));
         info.addView(heroTitleTv);
 
         heroSummaryTv = new TextView(this);
         heroSummaryTv.setText("Explore filmes e series por nota IMDb, streaming (Apple TV+, Netflix, Prime, Max) e abra na UniTV.");
         heroSummaryTv.setTextColor(0xFFA7B0BE);
-        heroSummaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        heroSummaryTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
         heroSummaryTv.setMaxLines(2);
         heroSummaryTv.setEllipsize(TextUtils.TruncateAt.END);
         info.addView(heroSummaryTv);
@@ -1133,33 +1159,37 @@ public class MainActivity extends Activity {
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setClipChildren(false);
         btnRow.setClipToPadding(false);
-        btnRow.setPadding(dp(2), dp(14), dp(4), dp(4));
+        btnRow.setPadding(dp(2), dp(11), dp(4), dp(2));
 
-        btnRow.addView(makeAppleButton("Assistir na UniTV", true, new View.OnClickListener() {
+        heroWatchBtnTv = makeAppleButton("Assistir na UniTV", true, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (!heroPool.isEmpty()) {
+                if (activeHeroItem != null) {
+                    openItemInUnitv(activeHeroItem);
+                } else if (!heroPool.isEmpty()) {
                     openItemInUnitv(heroPool.get(heroIndex % heroPool.size()));
-                } else {
-                    selectTab(TAB_CINEMA);
                 }
             }
-        }));
+        });
+        btnRow.addView(heroWatchBtnTv);
 
-        TextView exBtn = makeAppleButton("Ver Catalogo", false, new View.OnClickListener() {
-            @Override public void onClick(View v) { selectTab(TAB_CINEMA); }
+        TextView exBtn = makeAppleButton("Detalhes", false, new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (activeHeroItem != null) showRichMovieModal(activeHeroItem);
+            }
         });
         LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         b2.leftMargin = dp(10);
         btnRow.addView(exBtn, b2);
 
-        TextView nxBtn = makeAppleButton("Proximo", false, new View.OnClickListener() {
+        TextView nxBtn = makeAppleButton("Outro Destaque", false, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 if (!heroPool.isEmpty()) {
+                    userForcedPoolHero = true;
                     heroIndex = (heroIndex + 1) % Math.min(heroPool.size(), 18);
-                    bindHeroMovie(heroPool.get(heroIndex));
+                    bindHeroMovie(heroPool.get(heroIndex), "EM DESTAQUE");
                 } else {
                     refreshCinemaCatalog(false, true);
                 }
@@ -1174,8 +1204,8 @@ public class MainActivity extends Activity {
         row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         FrameLayout posterWrap = new FrameLayout(this);
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(124), dp(184));
-        pLp.leftMargin = dp(24);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(dp(110), dp(164));
+        pLp.leftMargin = dp(22);
         posterWrap.setLayoutParams(pLp);
         posterWrap.setBackground(makeRoundedDrawable(0xFF1A1D24, 0x22FFFFFF, 1, 12));
         clipRounded(posterWrap, 12);
@@ -1191,20 +1221,46 @@ public class MainActivity extends Activity {
         return hero;
     }
 
-    private void bindHeroMovie(CinemaRepository.MediaItem item) {
+    private void bindHeroMovie(final CinemaRepository.MediaItem item, String sectionPrefix) {
         if (heroTitleTv == null || item == null) return;
+        activeHeroItem = item;
         StringBuilder meta = new StringBuilder();
+        if (sectionPrefix != null && !sectionPrefix.isEmpty()) {
+            meta.append(sectionPrefix).append("  •  ");
+        }
         String plat = item.getPrimaryPlatform();
         if (!plat.isEmpty() && !plat.equals(CinemaRepository.PLAT_CINEMA)) {
             meta.append(plat.toUpperCase(Locale.US)).append("  •  ");
         }
         if (!item.year.isEmpty()) meta.append(item.year).append("  •  ");
         meta.append(item.genreDisplay.toUpperCase(Locale.US));
-        if (!item.imdbText.isEmpty()) meta.append("  •  IMDb ").append(item.imdbText);
+        if (!item.imdbText.isEmpty()) meta.append("  •  IMDb ★ ").append(item.imdbText);
 
         heroMetaTv.setText(meta.toString());
         heroTitleTv.setText(item.title);
-        heroSummaryTv.setText(item.summary.isEmpty() ? "Disponivel na vitrine DarkWolFos Cinema." : item.summary);
+        if (heroWatchBtnTv != null) {
+            boolean fast = UnitvAutoNavigator.hasFastResumeRoute(this, item);
+            heroWatchBtnTv.setText(fast ? "Continuar na UniTV" : "Assistir na UniTV");
+        }
+
+        if (item.summary.isEmpty()) {
+            heroSummaryTv.setText("Disponivel na vitrine DarkWolFos Cinema.");
+        } else {
+            String ptCached = SynopsisTranslator.getInstantPortugueseOrNull(this, item);
+            if (ptCached != null) {
+                heroSummaryTv.setText(ptCached);
+            } else {
+                heroSummaryTv.setText("Traduzindo sinopse...");
+                SynopsisTranslator.translateAsync(this, item, new SynopsisTranslator.Callback() {
+                    @Override
+                    public void onTranslated(String ptText) {
+                        if (heroSummaryTv != null && activeHeroItem != null && activeHeroItem.id.equals(item.id)) {
+                            heroSummaryTv.setText(ptText);
+                        }
+                    }
+                });
+            }
+        }
         CinemaRepository.loadPoster(item.posterUrl, new CinemaRepository.ImageCallback() {
             @Override
             public void onBitmap(Bitmap bmp) {
@@ -1215,18 +1271,26 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 1: CINEMA v3.1 — Filmes / Series / Kids / ♥  +  Sem Desenhos / Buscar / Mais Atuais / Top-Sheet Filtros!
+    // TAB 0 (DEFAULT): CINEMA v4.0 — Spotlight + Filmes | Series | Kids | Sugestoes | ♥ Favoritos
     // =========================================================================
     private void renderCinemaTab() {
         contentContainer.removeAllViews();
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.setPadding(sidePad, dp(6), sidePad, dp(36));
+        col.setPadding(sidePad, dp(4), sidePad, dp(36));
         col.setClipChildren(false);
         col.setClipToPadding(false);
 
-        // --- TOP CINEMA TOOLBAR (Fits 100% inside usableW without any clipping!) ---
+        // --- SPOTLIGHT TOP SHELF (Shows the series/movie user is currently watching right on startup!) ---
+        cinemaHeroHolder = new FrameLayout(this);
+        cinemaHeroHolder.setClipChildren(false);
+        cinemaHeroHolder.setClipToPadding(false);
+        cinemaHeroHolder.setPadding(0, 0, 0, dp(12));
+        cinemaHeroHolder.addView(buildHeroTopShelf());
+        col.addView(cinemaHeroHolder);
+
+        // --- TOP CINEMA TOOLBAR (Fits 100% inside 848dp usableW without any clipping!) ---
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setOrientation(LinearLayout.HORIZONTAL);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -1234,28 +1298,28 @@ public class MainActivity extends Activity {
         toolbar.setClipToPadding(false);
         toolbar.setPadding(0, dp(2), 0, dp(10));
 
-        // Left Segmented Group: Filmes | Series | Kids | ♥ Favoritos
+        // Left Segmented Group: Filmes | Series | Kids | Sugestoes | ♥ Favoritos
         LinearLayout catBar = new LinearLayout(this);
         catBar.setOrientation(LinearLayout.HORIZONTAL);
         catBar.setGravity(Gravity.CENTER_VERTICAL);
         catBar.setPadding(dp(4), dp(4), dp(4), dp(4));
         catBar.setBackground(makeRoundedDrawable(COL_PILL_BAR, 0x22FFFFFF, 1, 999));
 
-        String[] catNames = {"Filmes", "Series", "Kids", "Favoritos"};
+        String[] catNames = {"Filmes", "Series", "Kids", "Sugestoes", "Favoritos"};
         for (int i = 0; i < catNames.length; i++) {
             final int mode = i;
             final TextView tab = new TextView(this);
             tab.setText(catNames[i]);
-            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             tab.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
             tab.setGravity(Gravity.CENTER_VERTICAL);
             if (i == CinemaRepository.MODE_FAVORITES) {
-                VectorIcons.IconDrawable heartIc = VectorIcons.create(VectorIcons.HEART_FILLED, dp(13), COL_HEART_RED);
-                heartIc.setBounds(0, 0, dp(13), dp(13));
+                VectorIcons.IconDrawable heartIc = VectorIcons.create(VectorIcons.HEART_FILLED, dp(12), COL_HEART_RED);
+                heartIc.setBounds(0, 0, dp(12), dp(12));
                 tab.setCompoundDrawables(heartIc, null, null, null);
-                tab.setCompoundDrawablePadding(dp(6));
+                tab.setCompoundDrawablePadding(dp(5));
             }
-            tab.setPadding(dp(16), dp(7), dp(16), dp(7));
+            tab.setPadding(dp(13), dp(7), dp(13), dp(7));
             tab.setFocusable(true);
             tab.setClickable(true);
             tab.setOnClickListener(new View.OnClickListener() {
@@ -1265,10 +1329,15 @@ public class MainActivity extends Activity {
                     cinemaQuery.categoryMode = mode;
                     if (mode == CinemaRepository.MODE_KIDS) {
                         cinemaQuery.excludeAnimationAndAnime = false;
-                    } else if (mode == CinemaRepository.MODE_MOVIES || mode == CinemaRepository.MODE_SERIES) {
-                        // Keep anti-anime protection active by default on Movies/Series
+                        triggerKidsDeepExpansion();
+                    } else if (mode == CinemaRepository.MODE_SUGGESTIONS || mode == CinemaRepository.MODE_FAVORITES) {
+                        if (isFilterDrawerOpen) {
+                            isFilterDrawerOpen = false;
+                            if (filterDrawerContainer != null) filterDrawerContainer.setVisibility(View.GONE);
+                        }
                     }
                     refreshCinemaToolbarState();
+                    refreshCinemaHeroSpotlight();
                     if (isFilterDrawerOpen) rebuildFilterDrawerContents(null);
                     recomputeAndPopulateCinema();
                     v.requestFocus();
@@ -1282,7 +1351,7 @@ public class MainActivity extends Activity {
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) lp.leftMargin = dp(3);
+            if (i > 0) lp.leftMargin = dp(2);
             catBar.addView(tab, lp);
             cinemaCatTabs[i] = tab;
         }
@@ -1290,14 +1359,13 @@ public class MainActivity extends Activity {
 
         toolbar.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
-        // Right Action Group: [Sem Desenhos/Animes]  [🔍 Pesquisar]  [Mais Atuais]  [☰ Filtro Personalizado]
+        // Right Action Group: [Sem Desenhos]  [Pesquisar]  [Mais Atuais]  [Filtros]
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setGravity(Gravity.CENTER_VERTICAL);
         actions.setClipChildren(false);
         actions.setClipToPadding(false);
 
-        // Quick Top Anti-Animation/Anime Toggle (Requested explicitly at the very top!)
         topNoAnimeBtn = buildIconActionPill(R.drawable.ic_vec_noanime, "Sem Desenhos", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1319,31 +1387,29 @@ public class MainActivity extends Activity {
         topNoAnimeLabel = (TextView) topNoAnimeBtn.findViewWithTag("pill_label");
         actions.addView(topNoAnimeBtn);
 
-        // Search Button (Supersampled Magnifier)
         View searchBtn = buildIconActionPill(R.drawable.ic_vec_search, "Pesquisar", new View.OnClickListener() {
             @Override public void onClick(View v) { showCinemaSearchDialog(); }
         }, false);
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        sLp.leftMargin = dp(8);
+        sLp.leftMargin = dp(6);
         actions.addView(searchBtn, sLp);
 
-        // Mais Atuais Button
-        View latestBtn = buildIconActionPill(0, "Mais Atuais", new View.OnClickListener() {
+        cinemaLatestBtn = buildIconActionPill(0, "Mais Atuais", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 isSearchMode = false;
                 cinemaQuery.sortByImdb = false;
+                refreshCinemaHeroSpotlight();
                 recomputeAndPopulateCinema();
                 Toast.makeText(MainActivity.this, "Ordenado pelos lancamentos mais atuais", Toast.LENGTH_SHORT).show();
             }
         }, false);
         LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lLp.leftMargin = dp(8);
-        actions.addView(latestBtn, lLp);
+        lLp.leftMargin = dp(6);
+        actions.addView(cinemaLatestBtn, lLp);
 
-        // Custom Filter Dropdown Button (Supersampled Sliders)
         cinemaFilterToggleBtn = buildIconActionPill(R.drawable.ic_vec_sliders, "Filtros", new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1354,7 +1420,7 @@ public class MainActivity extends Activity {
         cinemaFilterToggleLabel = (TextView) cinemaFilterToggleBtn.findViewWithTag("pill_label");
         LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        fLp.leftMargin = dp(8);
+        fLp.leftMargin = dp(6);
         actions.addView(cinemaFilterToggleBtn, fLp);
 
         toolbar.addView(actions);
@@ -1380,18 +1446,25 @@ public class MainActivity extends Activity {
         contentContainer.addView(col);
 
         refreshCinemaToolbarState();
+        refreshCinemaHeroSpotlight();
         if (fullCatalog.isEmpty()) {
             refreshCinemaCatalog(false, false);
         }
         recomputeAndPopulateCinema();
-        cinemaCatTabs[cinemaQuery.categoryMode].requestFocus();
+        if (cinemaHeroHolder.getVisibility() == View.VISIBLE
+                && !CinemaRepository.getRecentlyWatched(this).isEmpty()
+                && heroWatchBtnTv != null) {
+            heroWatchBtnTv.requestFocus();
+        } else {
+            cinemaCatTabs[cinemaQuery.categoryMode].requestFocus();
+        }
     }
 
     private View buildIconActionPill(int drawableRes, String text, View.OnClickListener click, final boolean dynamicActiveState) {
         final LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.HORIZONTAL);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setPadding(dp(13), dp(7), dp(14), dp(7));
+        box.setPadding(dp(11), dp(7), dp(12), dp(7));
         box.setFocusable(true);
         box.setClickable(true);
 
@@ -1465,7 +1538,13 @@ public class MainActivity extends Activity {
             styleHighlightTogglePill(topNoAnimeBtn, topNoAnimeLabel, active, foc);
         }
 
+        boolean showFilterAndLatest = cinemaQuery.categoryMode != CinemaRepository.MODE_FAVORITES
+                && cinemaQuery.categoryMode != CinemaRepository.MODE_SUGGESTIONS;
+        if (cinemaLatestBtn != null) {
+            cinemaLatestBtn.setVisibility(showFilterAndLatest ? View.VISIBLE : View.GONE);
+        }
         if (cinemaFilterToggleBtn != null && cinemaFilterToggleLabel != null) {
+            cinemaFilterToggleBtn.setVisibility(showFilterAndLatest ? View.VISIBLE : View.GONE);
             int cnt = cinemaQuery.countActiveCustomFilters();
             cinemaFilterToggleLabel.setText(cnt > 0 ? "Filtros (" + cnt + ")" : "Filtros");
             boolean active = isFilterDrawerOpen || cnt > 0;
@@ -1495,17 +1574,25 @@ public class MainActivity extends Activity {
     // =========================================================================
     private void openFilterDrawer() {
         if (filterDrawerContainer == null) return;
-        if (cinemaQuery.categoryMode == CinemaRepository.MODE_FAVORITES) {
+        if (cinemaQuery.categoryMode == CinemaRepository.MODE_FAVORITES
+                || cinemaQuery.categoryMode == CinemaRepository.MODE_SUGGESTIONS) {
             cinemaQuery.categoryMode = CinemaRepository.MODE_MOVIES;
         }
         // When opening custom filters, trigger deep multi-provider load so ALL streamings & IMDb matches are ready!
         if (!CinemaRepository.isFullProvidersLoaded()) {
             refreshCinemaCatalog(true, true);
         }
+        if (cinemaQuery.categoryMode == CinemaRepository.MODE_KIDS) {
+            triggerKidsDeepExpansion();
+        }
         isSearchMode = false;
         isFilterDrawerOpen = true;
+        refreshCinemaHeroSpotlight();
         filterDrawerContainer.setVisibility(View.VISIBLE);
-        rebuildFilterDrawerContents("chip_anti_anime");
+        String firstFocusTag = (cinemaQuery.categoryMode == CinemaRepository.MODE_KIDS)
+                ? "chip_kids_type_" + cinemaQuery.kidsTypeFilter
+                : "chip_anti_anime";
+        rebuildFilterDrawerContents(firstFocusTag);
         filterDrawerContainer.setAlpha(0f);
         filterDrawerContainer.setTranslationY(-dp(26));
         filterDrawerContainer.animate().alpha(1f).translationY(0f).setDuration(190).start();
@@ -1518,12 +1605,15 @@ public class MainActivity extends Activity {
             filterDrawerContainer.setVisibility(View.GONE);
         }
         refreshCinemaToolbarState();
+        refreshCinemaHeroSpotlight();
         if (cinemaFilterToggleBtn != null) cinemaFilterToggleBtn.requestFocus();
     }
 
     private void rebuildFilterDrawerContents(String focusTag) {
         if (filterDrawerContainer == null) return;
         filterDrawerContainer.removeAllViews();
+
+        final boolean isKidsMode = (cinemaQuery.categoryMode == CinemaRepository.MODE_KIDS);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -1532,29 +1622,40 @@ public class MainActivity extends Activity {
         card.setPadding(dp(22), dp(14), dp(22), dp(14));
         card.setBackground(makeRoundedDrawable(COL_DRAWER_BG, 0x30FFFFFF, 1, 20));
 
-        // --- Row 0 (TOP OF FILTERS!): Anti-Animation & Japanese Anime Guard + Sort Order ---
+        // --- Row 0 (TOP OF FILTERS!): Anti-Animation Guard (Movies/Series) OR Kids Format Header + Sort Order ---
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
         topRow.setClipChildren(false);
         topRow.setClipToPadding(false);
 
-        View antiAnimeChip = makeDrawerFilterChip(
-                cinemaQuery.excludeAnimationAndAnime
-                        ? "✓ Eliminar Desenhos e Animes Japoneses (Ativo)"
-                        : "Eliminar Desenhos e Animes Japoneses (Desativado)",
-                cinemaQuery.excludeAnimationAndAnime,
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        cinemaQuery.excludeAnimationAndAnime = !cinemaQuery.excludeAnimationAndAnime;
-                        refreshCinemaToolbarState();
-                        recomputeAndPopulateCinema();
-                        rebuildFilterDrawerContents("chip_anti_anime");
-                    }
-                });
-        antiAnimeChip.setTag("chip_anti_anime");
-        topRow.addView(antiAnimeChip);
+        View defaultFirstChip = null;
+        if (!isKidsMode) {
+            View antiAnimeChip = makeDrawerFilterChip(
+                    cinemaQuery.excludeAnimationAndAnime
+                            ? "✓ Eliminar Desenhos e Animes Japoneses (Ativo)"
+                            : "Eliminar Desenhos e Animes Japoneses (Desativado)",
+                    cinemaQuery.excludeAnimationAndAnime,
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            cinemaQuery.excludeAnimationAndAnime = !cinemaQuery.excludeAnimationAndAnime;
+                            refreshCinemaToolbarState();
+                            recomputeAndPopulateCinema();
+                            rebuildFilterDrawerContents("chip_anti_anime");
+                        }
+                    });
+            antiAnimeChip.setTag("chip_anti_anime");
+            topRow.addView(antiAnimeChip);
+            defaultFirstChip = antiAnimeChip;
+        } else {
+            TextView kidsHeaderTitle = new TextView(this);
+            kidsHeaderTitle.setText("FILTROS DO MENU KIDS  •  Filmes Infantis e Desenhos de Episodios");
+            kidsHeaderTitle.setTextColor(COL_WHITE);
+            kidsHeaderTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+            kidsHeaderTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            topRow.addView(kidsHeaderTitle);
+        }
 
         topRow.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1f));
 
@@ -1627,81 +1728,117 @@ public class MainActivity extends Activity {
         }
         card.addView(platRow);
 
-        // --- Row 2: Styles / Genres (Multi-Select in 2 neat rows so nothing clips!) ---
-        LinearLayout genreHeader = new LinearLayout(this);
-        genreHeader.setOrientation(LinearLayout.HORIZONTAL);
-        genreHeader.setGravity(Gravity.CENTER_VERTICAL);
-        genreHeader.setPadding(0, dp(10), 0, dp(5));
+        // --- Row 2: In KIDS mode -> Kids Format (Filmes vs Series/Desenhos de Episodios); otherwise -> Adult Styles ---
+        if (isKidsMode) {
+            card.addView(makeDrawerSectionTitle("FORMATO KIDS  (escolha filmes ou desenhos de episodios)"));
+            LinearLayout kidsRow = new LinearLayout(this);
+            kidsRow.setOrientation(LinearLayout.HORIZONTAL);
+            kidsRow.setClipChildren(false);
+            kidsRow.setClipToPadding(false);
 
-        TextView ghTv = new TextView(this);
-        ghTv.setText("ESTILOS  (multi-selecao — ex: Suspense + Drama)");
-        ghTv.setTextColor(COL_MUTED);
-        ghTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        ghTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        genreHeader.addView(ghTv);
-
-        genreHeader.addView(new View(this), new LinearLayout.LayoutParams(dp(16), 1));
-
-        View matchModeChip = makeDrawerFilterChip(
-                cinemaQuery.requireAllGenres ? "Combinacao: Tem TODOS juntos" : "Combinacao: Qualquer marcado",
-                cinemaQuery.requireAllGenres,
-                new View.OnClickListener() {
-                    @Override public void onClick(View v) {
-                        cinemaQuery.requireAllGenres = !cinemaQuery.requireAllGenres;
+            final String[] kidsLabels = {
+                    "Todos (Filmes + Desenhos)",
+                    "Filmes Infantis",
+                    "Desenhos de Episodios (Series)"
+            };
+            for (int ki = 0; ki < kidsLabels.length; ki++) {
+                final int kMode = ki;
+                final boolean sel = (cinemaQuery.kidsTypeFilter == kMode);
+                final String tagId = "chip_kids_type_" + kMode;
+                View kChip = makeDrawerFilterChip(sel ? "✓ " + kidsLabels[ki] : kidsLabels[ki], sel, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        cinemaQuery.kidsTypeFilter = kMode;
+                        refreshCinemaToolbarState();
                         recomputeAndPopulateCinema();
-                        rebuildFilterDrawerContents("chip_match_mode");
+                        triggerKidsDeepExpansion();
+                        rebuildFilterDrawerContents(tagId);
                     }
                 });
-        matchModeChip.setTag("chip_match_mode");
-        genreHeader.addView(matchModeChip);
-        card.addView(genreHeader);
-
-        LinearLayout gRow1 = new LinearLayout(this);
-        gRow1.setOrientation(LinearLayout.HORIZONTAL);
-        gRow1.setClipChildren(false);
-        gRow1.setClipToPadding(false);
-
-        LinearLayout gRow2 = new LinearLayout(this);
-        gRow2.setOrientation(LinearLayout.HORIZONTAL);
-        gRow2.setClipChildren(false);
-        gRow2.setClipToPadding(false);
-        gRow2.setPadding(0, dp(8), 0, 0);
-
-        View allGenresChip = makeDrawerFilterChip("Todos Estilos", cinemaQuery.selectedGenres.isEmpty(), new View.OnClickListener() {
-            @Override public void onClick(View v) {
-                cinemaQuery.selectedGenres.clear();
-                refreshCinemaToolbarState();
-                recomputeAndPopulateCinema();
-                rebuildFilterDrawerContents("chip_genre_all");
+                kChip.setTag(tagId);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (ki > 0) lp.leftMargin = dp(8);
+                kidsRow.addView(kChip, lp);
+                if (defaultFirstChip == null) defaultFirstChip = kChip;
             }
-        });
-        allGenresChip.setTag("chip_genre_all");
-        gRow1.addView(allGenresChip);
+            card.addView(kidsRow);
+        } else {
+            LinearLayout genreHeader = new LinearLayout(this);
+            genreHeader.setOrientation(LinearLayout.HORIZONTAL);
+            genreHeader.setGravity(Gravity.CENTER_VERTICAL);
+            genreHeader.setPadding(0, dp(10), 0, dp(5));
 
-        for (int i = 0; i < CinemaRepository.ALL_GENRES_PT.length; i++) {
-            final String g = CinemaRepository.ALL_GENRES_PT[i];
-            final boolean sel = cinemaQuery.selectedGenres.contains(g);
-            final String tagId = "chip_genre_" + g;
-            View chip = makeDrawerFilterChip(sel ? "✓ " + g : g, sel, new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (cinemaQuery.selectedGenres.contains(g)) cinemaQuery.selectedGenres.remove(g);
-                    else cinemaQuery.selectedGenres.add(g);
+            TextView ghTv = new TextView(this);
+            ghTv.setText("ESTILOS  (multi-selecao — ex: Suspense + Drama)");
+            ghTv.setTextColor(COL_MUTED);
+            ghTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            ghTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            genreHeader.addView(ghTv);
+
+            genreHeader.addView(new View(this), new LinearLayout.LayoutParams(dp(16), 1));
+
+            View matchModeChip = makeDrawerFilterChip(
+                    cinemaQuery.requireAllGenres ? "Combinacao: Tem TODOS juntos" : "Combinacao: Qualquer marcado",
+                    cinemaQuery.requireAllGenres,
+                    new View.OnClickListener() {
+                        @Override public void onClick(View v) {
+                            cinemaQuery.requireAllGenres = !cinemaQuery.requireAllGenres;
+                            recomputeAndPopulateCinema();
+                            rebuildFilterDrawerContents("chip_match_mode");
+                        }
+                    });
+            matchModeChip.setTag("chip_match_mode");
+            genreHeader.addView(matchModeChip);
+            card.addView(genreHeader);
+
+            LinearLayout gRow1 = new LinearLayout(this);
+            gRow1.setOrientation(LinearLayout.HORIZONTAL);
+            gRow1.setClipChildren(false);
+            gRow1.setClipToPadding(false);
+
+            LinearLayout gRow2 = new LinearLayout(this);
+            gRow2.setOrientation(LinearLayout.HORIZONTAL);
+            gRow2.setClipChildren(false);
+            gRow2.setClipToPadding(false);
+            gRow2.setPadding(0, dp(8), 0, 0);
+
+            View allGenresChip = makeDrawerFilterChip("Todos Estilos", cinemaQuery.selectedGenres.isEmpty(), new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    cinemaQuery.selectedGenres.clear();
                     refreshCinemaToolbarState();
                     recomputeAndPopulateCinema();
-                    triggerDeepFilterExpansion();
-                    rebuildFilterDrawerContents(tagId);
+                    rebuildFilterDrawerContents("chip_genre_all");
                 }
             });
-            chip.setTag(tagId);
-            LinearLayout targetRow = (i < 5) ? gRow1 : gRow2;
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (targetRow.getChildCount() > 0) lp.leftMargin = dp(8);
-            targetRow.addView(chip, lp);
+            allGenresChip.setTag("chip_genre_all");
+            gRow1.addView(allGenresChip);
+
+            for (int i = 0; i < CinemaRepository.ALL_GENRES_PT.length; i++) {
+                final String g = CinemaRepository.ALL_GENRES_PT[i];
+                final boolean sel = cinemaQuery.selectedGenres.contains(g);
+                final String tagId = "chip_genre_" + g;
+                View chip = makeDrawerFilterChip(sel ? "✓ " + g : g, sel, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        if (cinemaQuery.selectedGenres.contains(g)) cinemaQuery.selectedGenres.remove(g);
+                        else cinemaQuery.selectedGenres.add(g);
+                        refreshCinemaToolbarState();
+                        recomputeAndPopulateCinema();
+                        triggerDeepFilterExpansion();
+                        rebuildFilterDrawerContents(tagId);
+                    }
+                });
+                chip.setTag(tagId);
+                LinearLayout targetRow = (i < 5) ? gRow1 : gRow2;
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (targetRow.getChildCount() > 0) lp.leftMargin = dp(8);
+                targetRow.addView(chip, lp);
+            }
+            card.addView(gRow1);
+            card.addView(gRow2);
         }
-        card.addView(gRow1);
-        card.addView(gRow2);
 
         // --- Row 3: Era / Year Range (Multi-Select pills, zero dropdown!) ---
         card.addView(makeDrawerSectionTitle("EPOCA / ANO  (pode marcar varias faixas)"));
@@ -1795,7 +1932,7 @@ public class MainActivity extends Activity {
                 cinemaQuery.resetCustomFilters();
                 refreshCinemaToolbarState();
                 recomputeAndPopulateCinema();
-                rebuildFilterDrawerContents("chip_anti_anime");
+                rebuildFilterDrawerContents(isKidsMode ? "chip_kids_type_0" : "chip_anti_anime");
             }
         });
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
@@ -1809,8 +1946,30 @@ public class MainActivity extends Activity {
         if (focusTag != null) {
             View target = card.findViewWithTag(focusTag);
             if (target != null) target.requestFocus();
-            else antiAnimeChip.requestFocus();
+            else if (defaultFirstChip != null) defaultFirstChip.requestFocus();
         }
+    }
+
+    private void triggerKidsDeepExpansion() {
+        CinemaRepository.fetchDeepForKids(this, new CinemaRepository.CatalogCallback() {
+            @Override
+            public void onLoaded(List<CinemaRepository.MediaItem> items) {
+                if (items != null && !items.isEmpty()) {
+                    fullCatalog = items;
+                    if (activeTab == TAB_CINEMA && cinemaQuery.categoryMode == CinemaRepository.MODE_KIDS && !isSearchMode) {
+                        recomputeAndPopulateCinema();
+                        if (isFilterDrawerOpen && filterDrawerContainer != null) {
+                            View btn = filterDrawerContainer.findViewWithTag("drawer_apply_btn");
+                            if (btn instanceof TextView) {
+                                ((TextView) btn).setText("Ver " + displayedCinema.size() + " Titulos Encontrados");
+                            }
+                        }
+                    }
+                }
+            }
+
+            @Override public void onError(String message) {}
+        });
     }
 
     private void triggerDeepFilterExpansion() {
@@ -1886,12 +2045,16 @@ public class MainActivity extends Activity {
         StringBuilder sb = new StringBuilder();
         if (cinemaQuery.categoryMode == CinemaRepository.MODE_MOVIES) sb.append("Filmes");
         else if (cinemaQuery.categoryMode == CinemaRepository.MODE_SERIES) sb.append("Series");
-        else if (cinemaQuery.categoryMode == CinemaRepository.MODE_KIDS) sb.append("Kids & Animacoes");
+        else if (cinemaQuery.categoryMode == CinemaRepository.MODE_KIDS) {
+            if (cinemaQuery.kidsTypeFilter == CinemaRepository.KIDS_MOVIES) sb.append("Kids • Filmes Infantis");
+            else if (cinemaQuery.kidsTypeFilter == CinemaRepository.KIDS_SERIES) sb.append("Kids • Desenhos de Episodios");
+            else sb.append("Kids & Familia");
+        }
 
         if (!cinemaQuery.selectedPlatforms.isEmpty()) {
             sb.append("  •  ").append(TextUtils.join(", ", cinemaQuery.selectedPlatforms));
         }
-        if (!cinemaQuery.selectedGenres.isEmpty()) {
+        if (cinemaQuery.categoryMode != CinemaRepository.MODE_KIDS && !cinemaQuery.selectedGenres.isEmpty()) {
             sb.append("  •  ").append(TextUtils.join(cinemaQuery.requireAllGenres ? " + " : ", ", cinemaQuery.selectedGenres));
         }
         if (!cinemaQuery.selectedEras.isEmpty()) {
@@ -1917,6 +2080,47 @@ public class MainActivity extends Activity {
             return;
         }
 
+        // Special view for Intelligent Personalized Recommendations ("Sugestoes")!
+        if (!isSearchMode && cinemaQuery.categoryMode == CinemaRepository.MODE_SUGGESTIONS) {
+            renderCinemaSuggestionsSection();
+            return;
+        }
+
+        // Quick inline format bar right at the top of Kids mode (Todos | Filmes | Desenhos de Episodios)!
+        if (!isSearchMode && cinemaQuery.categoryMode == CinemaRepository.MODE_KIDS) {
+            LinearLayout kidsQuickBar = new LinearLayout(this);
+            kidsQuickBar.setOrientation(LinearLayout.HORIZONTAL);
+            kidsQuickBar.setGravity(Gravity.CENTER_VERTICAL);
+            kidsQuickBar.setClipChildren(false);
+            kidsQuickBar.setClipToPadding(false);
+            kidsQuickBar.setPadding(dp(2), 0, 0, dp(10));
+
+            TextView kLbl = new TextView(this);
+            kLbl.setText("Separar Kids:  ");
+            kLbl.setTextColor(COL_MUTED);
+            kLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            kidsQuickBar.addView(kLbl);
+
+            String[] kNames = {"Todos", "Filmes Infantis", "Desenhos de Episodios (Series)"};
+            for (int ki = 0; ki < kNames.length; ki++) {
+                final int kMode = ki;
+                boolean sel = (cinemaQuery.kidsTypeFilter == kMode);
+                View kPill = makeDrawerFilterChip(sel ? "✓ " + kNames[ki] : kNames[ki], sel, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        cinemaQuery.kidsTypeFilter = kMode;
+                        refreshCinemaToolbarState();
+                        recomputeAndPopulateCinema();
+                    }
+                });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (ki > 0) lp.leftMargin = dp(8);
+                kidsQuickBar.addView(kPill, lp);
+            }
+            cinemaGridHolder.addView(kidsQuickBar);
+        }
+
         // Active filter summary + quick clear button when custom filters are active
         LinearLayout summaryBar = new LinearLayout(this);
         summaryBar.setOrientation(LinearLayout.HORIZONTAL);
@@ -1936,6 +2140,7 @@ public class MainActivity extends Activity {
                     isSearchMode = false;
                     cinemaQuery.resetCustomFilters();
                     refreshCinemaToolbarState();
+                    refreshCinemaHeroSpotlight();
                     recomputeAndPopulateCinema();
                 }
             });
@@ -2005,8 +2210,9 @@ public class MainActivity extends Activity {
         }
 
         renderedCinemaCount = endIdx;
-        // Premeditated background image prefetch for the NEXT 10 items before user even reaches them!
+        // Premeditated background image & PT-BR synopsis prefetch!
         CinemaRepository.prefetchPosters(displayedCinema, renderedCinemaCount, renderedCinemaCount + 10);
+        SynopsisTranslator.prefetchVisibleItems(this, displayedCinema, Math.min(10, endIdx));
     }
 
     private void onPosterRowFocused(int focusedRowIdx) {
@@ -2084,6 +2290,250 @@ public class MainActivity extends Activity {
         } else {
             appendPosterFiveColGrid(cinemaGridHolder, favs);
         }
+        SynopsisTranslator.prefetchVisibleItems(this, history, 6);
+        SynopsisTranslator.prefetchVisibleItems(this, favs, 6);
+    }
+
+    // =========================================================================
+    // INTELLIGENT PERSONALIZED RECOMMENDATIONS VIEW ("Sugestoes")
+    // =========================================================================
+    private void renderCinemaSuggestionsSection() {
+        final RecommendationEngine.ProfileAnalysis analysis = RecommendationEngine.buildRecommendations(
+                this, fullCatalog, cinemaQuery.excludeAnimationAndAnime);
+
+        // Trigger deep cloud expansion across user's top genres once so we evaluate 500+ acclaimed titles!
+        if (!deepSuggestionsExpandedOnce) {
+            deepSuggestionsExpandedOnce = true;
+            CinemaRepository.fetchDeepForProfileGenres(this, analysis.topGenresForExpansion, new CinemaRepository.CatalogCallback() {
+                @Override
+                public void onLoaded(List<CinemaRepository.MediaItem> items) {
+                    if (items != null && !items.isEmpty()) {
+                        fullCatalog = items;
+                        if (activeTab == TAB_CINEMA
+                                && cinemaQuery.categoryMode == CinemaRepository.MODE_SUGGESTIONS
+                                && !isSearchMode
+                                && mainPageScroll != null
+                                && mainPageScroll.getScrollY() < dp(80)) {
+                            renderCinemaSuggestionsSection();
+                        }
+                    }
+                }
+
+                @Override public void onError(String message) {}
+            });
+        }
+
+        // 1. Taste Profile Diagnostic Card
+        LinearLayout profileCard = new LinearLayout(this);
+        profileCard.setOrientation(LinearLayout.HORIZONTAL);
+        profileCard.setGravity(Gravity.CENTER_VERTICAL);
+        profileCard.setClipChildren(false);
+        profileCard.setClipToPadding(false);
+        profileCard.setPadding(dp(20), dp(14), dp(20), dp(14));
+        profileCard.setBackground(makeRoundedDrawable(COL_SURFACE, 0x263B82F6, 1, 16));
+
+        LinearLayout pInfo = new LinearLayout(this);
+        pInfo.setOrientation(LinearLayout.VERTICAL);
+
+        TextView pEyebrow = new TextView(this);
+        pEyebrow.setText("CURADORIA INTELIGENTE DARKWOLF  •  BASEADA NO QUE VOCE ASSISTE");
+        pEyebrow.setTextColor(COL_ACCENT);
+        pEyebrow.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        pEyebrow.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        pInfo.addView(pEyebrow);
+
+        TextView pHead = new TextView(this);
+        pHead.setText(analysis.headlinePt);
+        pHead.setTextColor(COL_WHITE);
+        pHead.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        pHead.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        pHead.setPadding(0, dp(3), 0, dp(2));
+        pInfo.addView(pHead);
+
+        if (!analysis.dnaSummaryPt.isEmpty()) {
+            TextView pDna = new TextView(this);
+            pDna.setText(analysis.dnaSummaryPt);
+            pDna.setTextColor(COL_MUTED);
+            pDna.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            pInfo.addView(pDna);
+        }
+
+        profileCard.addView(pInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        View recalcBtn = makeDrawerFilterChip("Atualizar Analise", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                deepSuggestionsExpandedOnce = false;
+                Toast.makeText(MainActivity.this, "Atualizando recomendacoes para seu perfil...", Toast.LENGTH_SHORT).show();
+                renderCinemaSuggestionsSection();
+            }
+        });
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbLp.leftMargin = dp(14);
+        profileCard.addView(recalcBtn, rbLp);
+
+        LinearLayout.LayoutParams pcLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pcLp.bottomMargin = dp(18);
+        cinemaGridHolder.addView(profileCard, pcLp);
+
+        if (analysis.shelves.isEmpty()) {
+            TextView loadingTv = new TextView(this);
+            loadingTv.setText("Analisando tematicas, sinopses e notas IMDb para montar suas sugestoes...");
+            loadingTv.setTextColor(COL_MUTED);
+            loadingTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            loadingTv.setPadding(dp(4), dp(12), 0, 0);
+            cinemaGridHolder.addView(loadingTv);
+            return;
+        }
+
+        int posterH = (col5Width * 3) / 2;
+        List<CinemaRepository.MediaItem> toPrefetchPt = new ArrayList<CinemaRepository.MediaItem>();
+
+        for (RecommendationEngine.RecommendationShelf shelf : analysis.shelves) {
+            if (shelf.items.isEmpty()) continue;
+
+            TextView sTitle = new TextView(this);
+            sTitle.setText(shelf.title);
+            sTitle.setTextColor(COL_WHITE);
+            sTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f);
+            sTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            sTitle.setPadding(dp(2), dp(4), 0, dp(2));
+            cinemaGridHolder.addView(sTitle);
+
+            TextView sSub = new TextView(this);
+            sSub.setText(shelf.subtitle);
+            sSub.setTextColor(COL_MUTED);
+            sSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            sSub.setPadding(dp(2), 0, 0, dp(10));
+            cinemaGridHolder.addView(sSub);
+
+            LinearLayout row = null;
+            int lim = Math.min(shelf.items.size(), 10);
+            for (int i = 0; i < lim; i++) {
+                int colIdx = i % 5;
+                if (colIdx == 0) {
+                    row = new LinearLayout(this);
+                    row.setOrientation(LinearLayout.HORIZONTAL);
+                    row.setClipChildren(false);
+                    row.setClipToPadding(false);
+                    LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    rLp.bottomMargin = dp(20);
+                    cinemaGridHolder.addView(row, rLp);
+                }
+                RecommendationEngine.ScoredRecommendation rec = shelf.items.get(i);
+                if (toPrefetchPt.size() < 12) toPrefetchPt.add(rec.item);
+                View tile = buildSuggestionPosterTile(rec, col5Width, posterH);
+                LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(col5Width, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (colIdx > 0) pLp.leftMargin = gridGap;
+                row.addView(tile, pLp);
+            }
+        }
+
+        SynopsisTranslator.prefetchVisibleItems(this, toPrefetchPt, 10);
+    }
+
+    private View buildSuggestionPosterTile(final RecommendationEngine.ScoredRecommendation rec, int wPx, int hPx) {
+        final CinemaRepository.MediaItem item = rec.item;
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setClipChildren(false);
+        wrap.setClipToPadding(false);
+
+        FrameLayout frame = new FrameLayout(this);
+        frame.setFocusable(true);
+        frame.setClickable(true);
+        frame.setLayoutParams(new LinearLayout.LayoutParams(wPx, hPx));
+        frame.setBackground(makeRoundedDrawable(COL_SURFACE, 0x18FFFFFF, 1, 14));
+        clipRounded(frame, 14);
+
+        final ImageView iv = new ImageView(this);
+        iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        frame.addView(iv, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        CinemaRepository.loadPoster(item.posterUrl, new CinemaRepository.ImageCallback() {
+            @Override public void onBitmap(Bitmap bmp) { iv.setImageBitmap(bmp); }
+        });
+
+        // Top-Left Affinity Match Badge ("96% compativel")
+        TextView mBadge = new TextView(this);
+        mBadge.setText(rec.affinityPercent + "%");
+        mBadge.setTextColor(0xFF34D399);
+        mBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+        mBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        mBadge.setPadding(dp(7), dp(3), dp(7), dp(3));
+        mBadge.setBackground(makeRoundedDrawable(0xE6062E22, 0x6610B981, 1, 999));
+        FrameLayout.LayoutParams mbLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.LEFT);
+        mbLp.setMargins(dp(7), dp(7), 0, 0);
+        frame.addView(mBadge, mbLp);
+
+        // Top-Right IMDb Rating Badge
+        if (!item.imdbText.isEmpty()) {
+            TextView rBadge = new TextView(this);
+            rBadge.setText("★ " + item.imdbText);
+            rBadge.setTextColor(COL_IMDB_GOLD);
+            rBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            rBadge.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            rBadge.setPadding(dp(7), dp(3), dp(7), dp(3));
+            rBadge.setBackground(makeRoundedDrawable(0xE008090D, 0x40F5C518, 1, 999));
+            FrameLayout.LayoutParams rbLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.RIGHT);
+            rbLp.setMargins(0, dp(7), dp(7), 0);
+            frame.addView(rBadge, rbLp);
+        }
+
+        final View ring = new View(this);
+        ring.setBackground(makeRoundedDrawable(0x00000000, COL_WHITE, 3, 14));
+        ring.setAlpha(0f);
+        frame.addView(ring, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        wrap.addView(frame);
+
+        TextView t = new TextView(this);
+        t.setText(item.title);
+        t.setTextColor(COL_WHITE);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        t.setPadding(dp(2), dp(7), dp(2), 0);
+        wrap.addView(t);
+
+        TextView sub = new TextView(this);
+        String themeLine = !rec.shortThemeTag.isEmpty() ? rec.shortThemeTag : item.genreDisplay;
+        sub.setText((item.isSeries ? "Serie • " : (item.year.isEmpty() ? "" : item.year + " • ")) + themeLine);
+        sub.setTextColor(0xFF7DD3FC);
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setPadding(dp(2), dp(1), dp(2), 0);
+        wrap.addView(sub);
+
+        frame.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.animate().scaleX(hasFocus ? 1.05f : 1f).scaleY(hasFocus ? 1.05f : 1f).setDuration(115).start();
+                ring.animate().alpha(hasFocus ? 1f : 0f).setDuration(115).start();
+                if (Build.VERSION.SDK_INT >= 21) v.setElevation(hasFocus ? dp(12) : 0f);
+            }
+        });
+        frame.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { showRichMovieModal(item); }
+        });
+        frame.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                boolean added = CinemaRepository.toggleFavorite(MainActivity.this, item);
+                Toast.makeText(MainActivity.this, added ? "♥ Salvo nos Favoritos!" : "Removido dos Favoritos", Toast.LENGTH_SHORT).show();
+                populateCinemaGrid();
+                return true;
+            }
+        });
+        return wrap;
     }
 
     private void appendPosterFiveColGrid(LinearLayout parent, List<CinemaRepository.MediaItem> list) {
@@ -2300,13 +2750,40 @@ public class MainActivity extends Activity {
         m2Tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         info.addView(m2Tv);
 
-        TextView descTv = new TextView(this);
-        descTv.setText(item.summary.isEmpty() ? "Clique em 'Assistir na UniTV' para copiar o nome e abrir direto no aplicativo." : item.summary);
+        // Deep Recommendation Explanation Banner (when opened from Sugestoes or matching taste profile!)
+        RecommendationEngine.ScoredRecommendation recInfo = RecommendationEngine.getExplanationFor(item);
+        if (recInfo != null && !recInfo.fullWhyPt.isEmpty()) {
+            TextView whyTv = new TextView(this);
+            whyTv.setText(recInfo.affinityPercent + "% pro seu perfil  •  " + recInfo.fullWhyPt);
+            whyTv.setTextColor(0xFF34D399);
+            whyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+            whyTv.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            whyTv.setPadding(0, dp(6), 0, 0);
+            info.addView(whyTv);
+        }
+
+        final TextView descTv = new TextView(this);
+        if (item.summary.isEmpty()) {
+            descTv.setText("Clique no botao abaixo para abrir direto na UniTV.");
+        } else {
+            String ptInstant = SynopsisTranslator.getInstantPortugueseOrNull(this, item);
+            if (ptInstant != null) {
+                descTv.setText(ptInstant);
+            } else {
+                descTv.setText("Traduzindo sinopse para portugues...");
+                SynopsisTranslator.translateAsync(this, item, new SynopsisTranslator.Callback() {
+                    @Override
+                    public void onTranslated(String ptText) {
+                        descTv.setText(ptText);
+                    }
+                });
+            }
+        }
         descTv.setTextColor(0xFFC0C7D4);
         descTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         descTv.setMaxLines(5);
         descTv.setEllipsize(TextUtils.TruncateAt.END);
-        descTv.setPadding(0, dp(12), 0, dp(20));
+        descTv.setPadding(0, dp(10), 0, dp(18));
         info.addView(descTv);
 
         LinearLayout btns = new LinearLayout(this);
@@ -2314,7 +2791,9 @@ public class MainActivity extends Activity {
         btns.setClipChildren(false);
         btns.setClipToPadding(false);
 
-        TextView watchBtn = makeAppleButton("Assistir na UniTV", true, new View.OnClickListener() {
+        boolean hasFastResume = UnitvAutoNavigator.hasFastResumeRoute(this, item);
+        String watchLabel = hasFastResume ? "Continuar na UniTV" : "Assistir na UniTV";
+        TextView watchBtn = makeAppleButton(watchLabel, true, new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 dismissModalOverlay();
@@ -2331,7 +2810,10 @@ public class MainActivity extends Activity {
                 boolean nowFav = CinemaRepository.toggleFavorite(MainActivity.this, item);
                 favBtn.setText(nowFav ? "♥ Nos Favoritos" : "♥ Favoritar");
                 Toast.makeText(MainActivity.this, nowFav ? "Salvo nos Favoritos!" : "Removido dos Favoritos", Toast.LENGTH_SHORT).show();
-                if (activeTab == TAB_CINEMA) populateCinemaGrid();
+                if (activeTab == TAB_CINEMA) {
+                    refreshCinemaHeroSpotlight();
+                    populateCinemaGrid();
+                }
             }
         });
         LinearLayout.LayoutParams fbLp = new LinearLayout.LayoutParams(
@@ -2956,6 +3438,7 @@ public class MainActivity extends Activity {
     private void executeCinemaSearch(final String q) {
         activeSearchTerm = q;
         isSearchMode = true;
+        refreshCinemaHeroSpotlight();
         Toast.makeText(this, "Buscando \"" + q + "\"...", Toast.LENGTH_SHORT).show();
         boolean blockAnime = cinemaQuery.categoryMode != CinemaRepository.MODE_KIDS && cinemaQuery.excludeAnimationAndAnime;
         CinemaRepository.searchOnline(this, q, blockAnime, new CinemaRepository.CatalogCallback() {

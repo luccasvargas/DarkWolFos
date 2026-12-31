@@ -73,13 +73,19 @@ public class CinemaRepository {
             ERA_2025_2026, ERA_2020_2024, ERA_2015_2019, ERA_2010_2014, ERA_2000_2009, ERA_90S
     };
 
-    public static final int MODE_MOVIES    = 0;
-    public static final int MODE_SERIES    = 1;
-    public static final int MODE_KIDS      = 2;
-    public static final int MODE_FAVORITES = 3;
+    public static final int MODE_MOVIES      = 0;
+    public static final int MODE_SERIES      = 1;
+    public static final int MODE_KIDS        = 2;
+    public static final int MODE_SUGGESTIONS = 3;
+    public static final int MODE_FAVORITES   = 4;
+
+    public static final int KIDS_ALL    = 0;
+    public static final int KIDS_MOVIES = 1;
+    public static final int KIDS_SERIES = 2;
 
     public static class FilterQuery {
         public int categoryMode = MODE_MOVIES;
+        public int kidsTypeFilter = KIDS_ALL; // 0 = Todos Kids, 1 = Filmes Infantis, 2 = Desenhos de Episodios
         public boolean excludeAnimationAndAnime = true;
         public boolean sortByImdb = false; // false = Mais Atuais, true = Maior Nota IMDb
         public boolean requireAllGenres = false; // false = qualquer estilo marcado, true = todos marcados juntos
@@ -90,8 +96,9 @@ public class CinemaRepository {
 
         public int countActiveCustomFilters() {
             int c = 0;
+            if (categoryMode == MODE_KIDS && kidsTypeFilter != KIDS_ALL) c++;
             if (!selectedPlatforms.isEmpty()) c += selectedPlatforms.size();
-            if (!selectedGenres.isEmpty()) c += selectedGenres.size();
+            if (categoryMode != MODE_KIDS && !selectedGenres.isEmpty()) c += selectedGenres.size();
             if (!selectedEras.isEmpty()) c += selectedEras.size();
             if (minImdb > 0.0) c++;
             if (sortByImdb) c++;
@@ -102,6 +109,7 @@ public class CinemaRepository {
             selectedPlatforms.clear();
             selectedGenres.clear();
             selectedEras.clear();
+            kidsTypeFilter = KIDS_ALL;
             minImdb = 0.0;
             sortByImdb = false;
             requireAllGenres = false;
@@ -419,7 +427,11 @@ public class CinemaRepository {
      * so filtered results return 150-250+ real titles instead of only the ~20 that happened to be in the top general feed!
      */
     public static void fetchDeepForFilter(final Context ctx, final FilterQuery q, final CatalogCallback cb) {
-        if (q == null || q.categoryMode == MODE_FAVORITES) return;
+        if (q == null || q.categoryMode == MODE_FAVORITES || q.categoryMode == MODE_SUGGESTIONS) return;
+        if (q.categoryMode == MODE_KIDS) {
+            fetchDeepForKids(ctx, cb);
+            return;
+        }
         final boolean isSeries = (q.categoryMode == MODE_SERIES);
         final String mediaType = isSeries ? "series" : "movie";
 
@@ -516,6 +528,136 @@ public class CinemaRepository {
     }
 
     /**
+     * Expands Kids library with both Kids Movies (Animation + Family) AND Episodic Kids Cartoons/Series
+     * so switching between 'Filmes Infantis' and 'Desenhos de Episodios' in Kids has rich catalogs for both!
+     */
+    public static void fetchDeepForKids(final Context ctx, final CatalogCallback cb) {
+        final List<SourceSpec> pending = new ArrayList<SourceSpec>();
+        SourceSpec[] kidsSources = new SourceSpec[]{
+                new SourceSpec(CINEMETA + "/catalog/movie/top/genre=Animation.json", PLAT_CINEMA, false, false),
+                new SourceSpec(CINEMETA + "/catalog/movie/top/genre=Family.json", PLAT_CINEMA, false, false),
+                new SourceSpec(CINEMETA + "/catalog/series/top/genre=Animation.json", PLAT_CINEMA, true, false),
+                new SourceSpec(CINEMETA + "/catalog/series/top/genre=Family.json", PLAT_CINEMA, true, false),
+                new SourceSpec(CINEMETA + "/catalog/series/top/genre=Kids.json", PLAT_CINEMA, true, false),
+                new SourceSpec(STREAM_ADDON + "movie/dnp.json", PLAT_DISNEY, false, false),
+                new SourceSpec(STREAM_ADDON + "series/dnp.json", PLAT_DISNEY, true, false)
+        };
+        for (SourceSpec s : kidsSources) {
+            if (fetchedDeepUrls.add(s.url)) pending.add(s);
+        }
+        if (pending.isEmpty()) return;
+        runParallelExpansionSpecs(ctx, pending, cb);
+    }
+
+    /**
+     * Expands deep acclaimed Movies + Series across the user's top profile genres so the
+     * Sugestoes engine can evaluate 400-700+ high-affinity works!
+     */
+    public static void fetchDeepForProfileGenres(final Context ctx, final List<String> genresPt, final CatalogCallback cb) {
+        final List<SourceSpec> pending = new ArrayList<SourceSpec>();
+        SourceSpec[] baseSpecs = new SourceSpec[]{
+                new SourceSpec(CINEMETA + "/catalog/series/imdbRating.json", PLAT_CINEMA, true, false),
+                new SourceSpec(CINEMETA + "/catalog/movie/imdbRating.json", PLAT_CINEMA, false, false),
+                new SourceSpec(STREAM_ADDON + "series/atp.json", PLAT_APPLE, true, false),
+                new SourceSpec(STREAM_ADDON + "series/nfx.json", PLAT_NETFLIX, true, false),
+                new SourceSpec(STREAM_ADDON + "series/hbm.json", PLAT_MAX, true, false),
+                new SourceSpec(STREAM_ADDON + "series/amp.json", PLAT_PRIME, true, false)
+        };
+        for (SourceSpec s : baseSpecs) {
+            if (fetchedDeepUrls.add(s.url)) pending.add(s);
+        }
+        if (genresPt != null) {
+            int count = 0;
+            for (String gPt : genresPt) {
+                if (count >= 3) break;
+                String cg = mapPtGenreToCinemeta(gPt);
+                if (cg == null) continue;
+                count++;
+                String[] urlsSeries = {
+                        CINEMETA + "/catalog/series/top/genre=" + cg + ".json",
+                        CINEMETA + "/catalog/series/imdbRating/genre=" + cg + ".json"
+                };
+                for (String u : urlsSeries) {
+                    if (fetchedDeepUrls.add(u)) pending.add(new SourceSpec(u, PLAT_CINEMA, true, false));
+                }
+                String[] urlsMovies = {
+                        CINEMETA + "/catalog/movie/top/genre=" + cg + ".json",
+                        CINEMETA + "/catalog/movie/imdbRating/genre=" + cg + ".json"
+                };
+                for (String u : urlsMovies) {
+                    if (fetchedDeepUrls.add(u)) pending.add(new SourceSpec(u, PLAT_CINEMA, false, false));
+                }
+            }
+        }
+        if (pending.isEmpty()) return;
+        runParallelExpansionSpecs(ctx, pending, cb);
+    }
+
+    private static void runParallelExpansionSpecs(final Context ctx, final List<SourceSpec> pending, final CatalogCallback cb) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                ExecutorService pool = Executors.newFixedThreadPool(5);
+                try {
+                    List<Future<List<MediaItem>>> futures = new ArrayList<Future<List<MediaItem>>>();
+                    for (final SourceSpec spec : pending) {
+                        futures.add(pool.submit(new Callable<List<MediaItem>>() {
+                            @Override
+                            public List<MediaItem> call() {
+                                try {
+                                    return parseStremioMetas(httpGet(spec.url), spec.platform, spec.isSeries);
+                                } catch (Exception e) {
+                                    fetchedDeepUrls.remove(spec.url);
+                                    return Collections.emptyList();
+                                }
+                            }
+                        }));
+                    }
+                    pool.shutdown();
+                    pool.awaitTermination(15, TimeUnit.SECONDS);
+
+                    Map<String, MediaItem> merged = new LinkedHashMap<String, MediaItem>();
+                    for (MediaItem existing : getCachedCatalogSnapshot(ctx)) {
+                        String key = (existing.isSeries ? "S:" : "M:") + (existing.id.startsWith("tt") ? existing.id : existing.title.toLowerCase(Locale.US));
+                        merged.put(key, existing);
+                    }
+
+                    int added = 0;
+                    for (Future<List<MediaItem>> f : futures) {
+                        if (!f.isDone()) continue;
+                        List<MediaItem> chunk;
+                        try { chunk = f.get(100, TimeUnit.MILLISECONDS); }
+                        catch (Exception e) { continue; }
+                        for (MediaItem item : chunk) {
+                            String key = (item.isSeries ? "S:" : "M:") + (item.id.startsWith("tt") ? item.id : item.title.toLowerCase(Locale.US));
+                            MediaItem prev = merged.get(key);
+                            if (prev == null) {
+                                merged.put(key, item);
+                                added++;
+                            } else {
+                                mergeInto(prev, item);
+                            }
+                        }
+                    }
+
+                    if (added > 0) {
+                        final List<MediaItem> updated = new ArrayList<MediaItem>(merged.values());
+                        sortByMostRecentReleasedFirst(updated);
+                        cachedCatalog = updated;
+                        if (cb != null) {
+                            MAIN.post(new Runnable() {
+                                @Override public void run() { cb.onLoaded(updated); }
+                            });
+                        }
+                    }
+                } catch (Exception ignored) {
+                    pool.shutdownNow();
+                }
+            }
+        }).start();
+    }
+
+    /**
      * Multi-select filter engine combining Category (Filmes / Series / Kids / Favoritos),
      * Anti-Animation/Anime guard, Streaming Platforms, Multiple Styles/Genres, and IMDb rating.
      */
@@ -533,6 +675,8 @@ public class CinemaRepository {
             // 1. Category partition: Filmes vs Series vs Kids
             if (q.categoryMode == MODE_KIDS) {
                 if (!m.isKidsContent) continue;
+                if (q.kidsTypeFilter == KIDS_MOVIES && m.isSeries) continue;
+                if (q.kidsTypeFilter == KIDS_SERIES && !m.isSeries) continue;
             } else if (q.categoryMode == MODE_MOVIES) {
                 if (m.isSeries) continue;
                 if (q.excludeAnimationAndAnime && m.isAnimatedOrAnime) continue;
@@ -561,9 +705,9 @@ public class CinemaRepository {
                 if (!platHit) continue;
             }
 
-            // 4. Genre / Style multi-select (e.g. Suspense + Drama)
+            // 4. Genre / Style multi-select (e.g. Suspense + Drama) — skipped in Kids mode where format selector replaces adult styles
             int genreHits = 0;
-            if (!q.selectedGenres.isEmpty()) {
+            if (q.categoryMode != MODE_KIDS && !q.selectedGenres.isEmpty()) {
                 for (String wanted : q.selectedGenres) {
                     if (m.genresPt.contains(wanted)) genreHits++;
                 }
@@ -657,11 +801,26 @@ public class CinemaRepository {
         return false;
     }
 
-    private static boolean detectKidsContent(List<String> rawGenres, boolean isAnim) {
+    private static boolean detectKidsContent(List<String> rawGenres, boolean isAnim, String title, String summary) {
         String gJoin = rawGenres.toString().toLowerCase(Locale.US);
+        String text = ((title != null ? title : "") + " " + (summary != null ? summary : "")).toLowerCase(Locale.US);
+
+        String[] adultAnimBlacklist = {
+                "rick and morty", "south park", "family guy", "american dad", "invincible",
+                "hazbin hotel", "helluva boss", "arcane", "attack on titan", "shingeki",
+                "chainsaw man", "jujutsu kaisen", "demon slayer", "kimetsu", "berserk",
+                "cyberpunk", "castlevania", "bojack", "big mouth", "vox machina",
+                "blue eye samurai", "love, death", "harley quinn", "archer", "primal",
+                "vinland saga", "death note", "tokyo ghoul", "parasyte", "goblin slayer",
+                "serial killer", "gore", "cartel"
+        };
+        for (String bad : adultAnimBlacklist) {
+            if (text.contains(bad)) return false;
+        }
+
         boolean violentAdult = gJoin.contains("horror") || gJoin.contains("terror")
                 || gJoin.contains("crime") || gJoin.contains("thriller");
-        if (violentAdult && !gJoin.contains("family") && !gJoin.contains("kids")) {
+        if (violentAdult && !gJoin.contains("family") && !gJoin.contains("kids") && !gJoin.contains("children")) {
             return false;
         }
         return isAnim || gJoin.contains("family") || gJoin.contains("família")
@@ -744,7 +903,7 @@ public class CinemaRepository {
         }
 
         boolean isAnim = detectAnimatedOrAnime(rawGenres, country, title, summary, null);
-        boolean isKids = detectKidsContent(rawGenres, isAnim);
+        boolean isKids = detectKidsContent(rawGenres, isAnim, title, summary);
         List<String> genresPt = translateGenresToPt(rawGenres);
 
         List<String> plats = new ArrayList<String>();
@@ -790,7 +949,7 @@ public class CinemaRepository {
             }
 
             boolean isAnim = detectAnimatedOrAnime(rawGenres, "", title, summary, null);
-            boolean isKids = detectKidsContent(rawGenres, isAnim);
+            boolean isKids = detectKidsContent(rawGenres, isAnim, title, summary);
             List<String> genresPt = translateGenresToPt(rawGenres);
             List<String> plats = new ArrayList<String>();
             plats.add(PLAT_CINEMA);
@@ -886,7 +1045,7 @@ public class CinemaRepository {
                         if (poster.isEmpty()) continue;
 
                         String rel = show.optString("premiered", "");
-                        boolean isKids = detectKidsContent(rawG, isAnim);
+                        boolean isKids = detectKidsContent(rawG, isAnim, title, summary);
                         results.add(new MediaItem(
                                 "tv_" + show.optInt("id", i), title, "Serie",
                                 translateGenresToPt(rawG), plats, rating, rel, lang, summary, poster,

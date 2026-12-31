@@ -1,4 +1,4 @@
-# DESIGN.md — DarkWolFos v3.1 (TV Cinema OS & App Hub)
+# DESIGN.md — DarkWolFos v4.0 (Cinema-First TV OS & Intelligent Curated Hub)
 
 ## 1. Âncora de Domínio
 
@@ -41,7 +41,12 @@
 3. **Favoritos da Home Cravados em 5 Slots (`MAX_FAVORITES = 5`):**
    - Nunca usa `HorizontalScrollView` vazando um 6º cartão cortado pela direita.
    - Exibe uma linha fixa de **no máximo 5 colunas (`col5Width`)**, idêntica à grade inferior. Se houver menos de 5 favoritos, o próximo slot livre exibe `+ Adicionar`; se já houver 5, permanece cravado nos 5 cartões alinhados milimetricamente.
-4. **Arquitetura da Aba Cinema (Dupla Barra Editorial + Gaveta Top-Sheet):**
+4. **Arquitetura Cinema-First v4.0 (`Cinema | Aplicativos | Loja`):**
+   - O sistema inicia diretamente na aba **`Cinema`** com o destaque **Continuar Assistindo** (a série ou filme que o usuário está vendo agora, já com sinopse traduzida em `pt-BR` e retomada rápida via `MyRecordActivity` da UniTV).
+   - A aba **`Aplicativos`** (2ª aba) concentra exclusivamente os 5 Favoritos fixos e a grade limpa de 5 colunas de aplicativos instalados.
+   - As 5 guias editoriais do Cinema seguem a ordem **`Filmes | Series | Kids | Sugestoes | ♥ Favoritos`**:
+     - **`Kids`** substitui temas adultos pelo seletor direto **`Todos | Filmes Infantis | Desenhos de Episodios (Series)`**.
+     - **`Sugestoes`** apresenta um diagnóstico do perfil do usuário (temáticas extraídas das sinopses, pares de gêneros e faixa IMDb) seguido de trilhas semânticas com selo `% compativel` em verde-esmeralda (`#34D399`).
 
 ```text
 +-------------------------------------------------------------------------+

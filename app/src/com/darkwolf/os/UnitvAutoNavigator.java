@@ -3,6 +3,7 @@ package com.darkwolf.os;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.Xml;
@@ -81,7 +82,9 @@ public class UnitvAutoNavigator {
     private static final String ACT_HOME    = "com.main.ui.activity.HomeActivity";
     private static final String ACT_SEARCH  = "com.vod.ui.activity.VodSearchActivity";
     private static final String ACT_DETAILS = "com.vod.ui.activity.VodDetailsActivity";
+    private static final String ACT_RECORD  = "com.mine.ui.activity.MyRecordActivity";
 
+    private static final String PREFS_ROUTES = "darkwolf_unitv_routes_v4";
     private static final String DUMP_FILE = "/data/local/tmp/dw_unitv_ui.xml";
     private static final String TRACE_FILE = "/data/local/tmp/dw_unitv_trace.txt";
     private static final int MIN_ACCEPT_POINTS = 58;
@@ -148,6 +151,94 @@ public class UnitvAutoNavigator {
         String director = "";
     }
 
+    public static class LearnedRoute {
+        public final String queryAscii;
+        public final String cardName;
+        public final int tapX;
+        public final int tapY;
+
+        LearnedRoute(String queryAscii, String cardName, int tapX, int tapY) {
+            this.queryAscii = queryAscii != null ? queryAscii : "";
+            this.cardName = cardName != null ? cardName : "";
+            this.tapX = tapX;
+            this.tapY = tapY;
+        }
+    }
+
+    private static String primaryRouteKey(CinemaRepository.MediaItem item) {
+        String base = (item.id != null && !item.id.isEmpty()) ? item.id : normalizeTitle(item.title);
+        return (item.isSeries ? "S:" : "M:") + base;
+    }
+
+    private static String titleRouteKey(CinemaRepository.MediaItem item) {
+        return (item.isSeries ? "ST:" : "MT:") + normalizeTitle(item.title);
+    }
+
+    public static LearnedRoute getLearnedRoute(Context ctx, CinemaRepository.MediaItem item) {
+        if (ctx == null || item == null) return null;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS_ROUTES, Context.MODE_PRIVATE);
+            String raw = sp.getString(primaryRouteKey(item), "");
+            if (raw == null || raw.isEmpty()) {
+                raw = sp.getString(titleRouteKey(item), "");
+            }
+            if (raw == null || raw.isEmpty()) return null;
+            JSONObject o = new JSONObject(raw);
+            String cn = o.optString("cardName", "");
+            String qa = o.optString("queryAscii", "");
+            if (cn.isEmpty() && qa.isEmpty()) return null;
+            return new LearnedRoute(qa, cn, o.optInt("tapX", 0), o.optInt("tapY", 0));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void saveLearnedRoute(Context ctx, CinemaRepository.MediaItem item, String queryAscii, Card c) {
+        if (ctx == null || item == null || c == null || c.name.isEmpty()) return;
+        try {
+            int cx = (c.x1 + c.x2) / 2;
+            int cy = c.y1 + (int) ((c.y2 - c.y1) * 0.38);
+            JSONObject o = new JSONObject();
+            o.put("queryAscii", queryAscii != null ? queryAscii : "");
+            o.put("cardName", c.name);
+            o.put("tapX", cx);
+            o.put("tapY", cy);
+            o.put("ts", System.currentTimeMillis());
+            String s = o.toString();
+            ctx.getSharedPreferences(PREFS_ROUTES, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(primaryRouteKey(item), s)
+                    .putString(titleRouteKey(item), s)
+                    .apply();
+        } catch (Exception ignored) {}
+    }
+
+    public static boolean hasFastResumeRoute(Context ctx, CinemaRepository.MediaItem item) {
+        if (ctx == null || item == null) return false;
+        if (getLearnedRoute(ctx, item) != null) return true;
+        List<CinemaRepository.MediaItem> hist = CinemaRepository.getRecentlyWatched(ctx);
+        for (CinemaRepository.MediaItem h : hist) {
+            if ((!item.id.isEmpty() && item.id.equals(h.id))
+                    || item.title.equalsIgnoreCase(h.title)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int getWatchHistoryRecencyIndex(Context ctx, CinemaRepository.MediaItem item) {
+        if (ctx == null || item == null) return -1;
+        List<CinemaRepository.MediaItem> hist = CinemaRepository.getRecentlyWatched(ctx);
+        for (int i = 0; i < hist.size(); i++) {
+            CinemaRepository.MediaItem h = hist.get(i);
+            if ((!item.id.isEmpty() && item.id.equals(h.id))
+                    || item.title.equalsIgnoreCase(h.title)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     public static String findInstalledUnitvPackage(Context ctx) {
         return AppCatalog.findInstalledPackage(ctx, UNITV_PACKAGES, "unitv");
     }
@@ -167,6 +258,8 @@ public class UnitvAutoNavigator {
         }
 
         final Context appCtx = ctx.getApplicationContext();
+        final LearnedRoute existingRoute = getLearnedRoute(appCtx, item);
+        final int historyRank = getWatchHistoryRecencyIndex(appCtx, item);
         // Show opaque Apple TV movie loading curtain BEFORE UniTV launches so the manual search is 100% hidden!
         DarkWolfOverlayManager.showMovieCurtain(appCtx, item);
 
@@ -178,9 +271,11 @@ public class UnitvAutoNavigator {
                     // Ensure overlay permission is granted via Root on first use
                     execRoot("appops set com.darkwolf.os SYSTEM_ALERT_WINDOW allow 2>/dev/null");
                     DarkWolfOverlayManager.showMovieCurtain(appCtx, item);
-                    DarkWolfOverlayManager.updateMovieCurtain(22, "Iniciando player...");
+                    boolean isFastResume = (existingRoute != null || historyRank >= 0);
+                    DarkWolfOverlayManager.updateMovieCurtain(24,
+                            isFastResume ? "Retomando serie sem refazer busca..." : "Iniciando player...");
 
-                    String resultMsg = openInUnitvTurbo(pkg, item, log);
+                    String resultMsg = openInUnitvTurbo(appCtx, pkg, item, existingRoute, historyRank, log);
                     DarkWolfOverlayManager.updateMovieCurtain(100, "Sessao pronta!");
                     sleep(260);
                     if (resultMsg != null && !resultMsg.startsWith("Aberto na UniTV:")) {
@@ -203,9 +298,36 @@ public class UnitvAutoNavigator {
     // Fluxo Principal Turbo (~6s - 11s)
     // ---------------------------------------------------------------------------------------
 
-    private static String openInUnitvTurbo(final String pkg, final CinemaRepository.MediaItem item, final TraceLog log) throws Exception {
+    private static String openInUnitvTurbo(final Context appCtx, final String pkg, final CinemaRepository.MediaItem item,
+                                           final LearnedRoute learned, final int historyRank, final TraceLog log) throws Exception {
         final String cleanOrig = cleanSearchableTitle(item.title);
-        log.add("==== TURBO START '" + cleanOrig + "' id=" + item.id + " creator='" + item.creator + "' series=" + item.isSeries + " yr=" + item.yearInt + " imdb=" + item.imdbRating);
+        log.add("==== TURBO v4 START '" + cleanOrig + "' id=" + item.id
+                + " learned=" + (learned != null ? learned.cardName + "/" + learned.queryAscii : "none")
+                + " histRank=" + historyRank + " series=" + item.isSeries + " yr=" + item.yearInt);
+
+        // FAST PATH A (ZERO SEARCH!): If user already started this series/movie recently, jump straight to UniTV's
+        // MyRecordActivity ("Assistidos") and tap the watched card directly without opening search or typing!
+        if (learned != null || (historyRank >= 0 && historyRank < 12)) {
+            Future<EnrichedPlan> bgNames = null;
+            if (learned == null) {
+                bgNames = LOOKUP_POOL.submit(new Callable<EnrichedPlan>() {
+                    @Override public EnrichedPlan call() { return resolveAndEnrichItem(item); }
+                });
+            }
+            String directHistoryHit = tryOpenDirectlyFromUnitvRecords(appCtx, pkg, item, learned, bgNames, log);
+            if (directHistoryHit != null) {
+                return directHistoryHit;
+            }
+        }
+
+        // FAST PATH B (LEARNED EXPRESS ROUTE): Title was opened before (e.g. details viewed without playing video yet),
+        // so we already know the exact winning query & card name -> 0 external API calls, 1 query, no slow post-dump!
+        if (learned != null && !learned.queryAscii.isEmpty() && !learned.cardName.isEmpty()) {
+            String expressHit = tryOpenViaLearnedSearchRoute(appCtx, pkg, item, learned, log);
+            if (expressHit != null) {
+                return expressHit;
+            }
+        }
 
         // 1. Dispara em paralelo a descoberta de titulos PT-BR <-> Original EN + IMDb via Diretor/Ano!
         Future<EnrichedPlan> planFuture = LOOKUP_POOL.submit(new Callable<EnrichedPlan>() {
@@ -342,6 +464,7 @@ public class UnitvAutoNavigator {
                             break;
                         }
                         log.add("SUCCESS VodDetailsActivity: " + c.name);
+                        saveLearnedRoute(appCtx, item, ascii, c);
                         dismissGuidesAsync();
                         return "Aberto na UniTV: " + c.name;
                     }
@@ -356,6 +479,7 @@ public class UnitvAutoNavigator {
                                 break;
                             }
                             log.add("SUCCESS VodDetailsActivity (late): " + c.name);
+                            saveLearnedRoute(appCtx, item, ascii, c);
                             dismissGuidesAsync();
                             return "Aberto na UniTV: " + c.name;
                         }
@@ -369,15 +493,163 @@ public class UnitvAutoNavigator {
         return "Deixei a busca aberta na UniTV — confira os resultados na tela.";
     }
 
-    private static boolean jumpDirectlyToSearch(String pkg, TraceLog log) throws InterruptedException {
+    private static void ensureUnitvSessionAlive(String pkg, TraceLog log) throws InterruptedException {
         String pid = execRoot("pidof " + pkg);
         if (pid.isEmpty()) {
-            // Cold start (1a vez apos ligar a box): inicia o processo para autenticar a sessao do usuario
             log.add("Cold start UniTV (pid vazio) -> iniciando sessao");
             execRoot("monkey -p " + pkg + " -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1");
             waitForActivity(pkg, ACT_HOME, 13000);
-            sleep(350);
+            sleep(300);
         }
+    }
+
+    /**
+     * FAST PATH A: Jumps straight to UniTV's MyRecordActivity ("Meus Registros / Assistidos")
+     * and taps the watched series/movie directly without opening VodSearchActivity or typing!
+     */
+    private static String tryOpenDirectlyFromUnitvRecords(Context appCtx, String pkg, CinemaRepository.MediaItem item,
+                                                          LearnedRoute learned, Future<EnrichedPlan> bgNames,
+                                                          TraceLog log) throws InterruptedException {
+        ensureUnitvSessionAlive(pkg, log);
+        DarkWolfOverlayManager.updateMovieCurtain(46, "Acessando seus Assistidos na UniTV...");
+
+        // If UniTV is ALREADY sitting on VodDetailsActivity for this exact title, return in 0.2s!
+        if (isAct(pkg, ACT_DETAILS) && learned != null && !learned.cardName.isEmpty()) {
+            List<UiNode> curDet = dumpOnce(true);
+            UiNode curTitle = curDet != null ? findNode(curDet, "mTextTitle") : null;
+            if (curTitle != null && normalizeTitle(curTitle.text).equals(normalizeTitle(learned.cardName))) {
+                log.add("INSTANT HIT: already open on VodDetailsActivity for " + curTitle.text);
+                return "Aberto na UniTV: " + curTitle.text;
+            }
+        }
+
+        execRoot("am start --activity-clear-top --activity-single-top -n " + pkg + "/" + ACT_RECORD + " >/dev/null 2>&1");
+        boolean ok = waitForActivity(pkg, ACT_RECORD, 2600);
+        log.add("Direct am start MyRecordActivity -> " + ok);
+        if (!ok) return null;
+
+        List<String> candidateNames = new ArrayList<String>();
+        if (learned != null && !learned.cardName.isEmpty()) candidateNames.add(learned.cardName);
+        if (!item.title.isEmpty()) candidateNames.add(cleanSearchableTitle(item.title));
+        if (bgNames != null) {
+            try {
+                EnrichedPlan ep = bgNames.get(1200, TimeUnit.MILLISECONDS);
+                if (ep != null && ep.queries != null) candidateNames.addAll(ep.queries);
+            } catch (Exception ignored) {}
+        }
+
+        List<Card> recordCards = null;
+        for (int w = 0; w < 2; w++) {
+            sleep(w == 0 ? 900 : 750);
+            List<UiNode> nodes = dumpFast(log);
+            if (nodes == null) continue;
+            UiNode noRec = findNode(nodes, "mTextNoRecords");
+            if (noRec != null && !noRec.text.isEmpty() && noRec.w() > 20) {
+                log.add("MyRecordActivity empty (mTextNoRecords visible)");
+                return null;
+            }
+            recordCards = parseCardsHybrid(nodes);
+            log.add("MyRecordActivity w" + w + " cards=" + (recordCards != null ? recordCards.size() : 0));
+            if (recordCards != null && !recordCards.isEmpty()) break;
+        }
+
+        if (recordCards == null || recordCards.isEmpty()) return null;
+
+        Card matched = null;
+        String normLearned = (learned != null && !learned.cardName.isEmpty()) ? normalizeTitle(learned.cardName) : "";
+        if (!normLearned.isEmpty()) {
+            for (Card c : recordCards) {
+                if (normalizeTitle(c.name).equals(normLearned)) {
+                    matched = c;
+                    break;
+                }
+            }
+        }
+        if (matched == null) {
+            int bestSim = 74;
+            for (Card c : recordCards) {
+                String cn = normalizeTitle(c.name);
+                for (String target : candidateNames) {
+                    int sim = nameSimilarity(cn, normalizeTitle(target));
+                    if (sim > bestSim) {
+                        bestSim = sim;
+                        matched = c;
+                    }
+                }
+            }
+        }
+
+        if (matched == null) {
+            log.add("Title not found in visible MyRecordActivity cards -> falling back");
+            return null;
+        }
+
+        DarkWolfOverlayManager.updateMovieCurtain(88, "Abrindo " + matched.name + "...");
+        log.add("FAST RECORD HIT: tapping '" + matched.name + "' directly from Assistidos!");
+        for (int attempt = 0; attempt < 2; attempt++) {
+            tapCard(matched);
+            if (waitForActivity(pkg, ACT_DETAILS, 3400)) {
+                String qSave = (learned != null && !learned.queryAscii.isEmpty())
+                        ? learned.queryAscii : toTypingAscii(matched.name);
+                saveLearnedRoute(appCtx, item, qSave, matched);
+                dismissGuidesAsync();
+                log.add("FAST RECORD SUCCESS VodDetailsActivity: " + matched.name);
+                return "Aberto na UniTV: " + matched.name;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * FAST PATH B: Express Learned Search Route (0 external network lookups, single proven query,
+     * direct tap on previously certified cardName, zero slow post-open dump!).
+     */
+    private static String tryOpenViaLearnedSearchRoute(Context appCtx, String pkg, CinemaRepository.MediaItem item,
+                                                       LearnedRoute learned, TraceLog log) throws InterruptedException {
+        if (!jumpDirectlyToSearch(pkg, log)) return null;
+        DarkWolfOverlayManager.updateMovieCurtain(60, "Indo direto para " + learned.cardName + "...");
+        String ascii = learned.queryAscii;
+        log.add("EXPRESS ROUTE typing '" + ascii + "' -> expecting '" + learned.cardName + "'");
+        execRoot("input tap " + cachedClearX + " " + cachedClearY + "\n"
+                + "sleep 0.10\n"
+                + "input tap " + cachedEtX + " " + cachedEtY + "\n"
+                + "sleep 0.10\n"
+                + "input text \"" + ascii.replace(" ", "%s") + "\"\n"
+                + "sleep 0.15\n"
+                + "input tap " + cachedSearchBtnX + " " + cachedSearchBtnY);
+
+        String targetNorm = normalizeTitle(learned.cardName);
+        for (int w = 0; w < 2; w++) {
+            sleep(w == 0 ? 1450 : 750);
+            List<UiNode> nodes = dumpFast(log);
+            if (nodes == null) continue;
+            updateCachedSearchCoords(nodes);
+            List<Card> cards = parseCardsHybrid(nodes);
+            if (cards == null || cards.isEmpty()) continue;
+
+            Card hit = null;
+            for (Card c : cards) {
+                if (normalizeTitle(c.name).equals(targetNorm)) {
+                    hit = c;
+                    break;
+                }
+            }
+            if (hit != null) {
+                DarkWolfOverlayManager.updateMovieCurtain(90, "Abrindo " + hit.name + "...");
+                tapCard(hit);
+                if (waitForActivity(pkg, ACT_DETAILS, 3500)) {
+                    saveLearnedRoute(appCtx, item, ascii, hit);
+                    dismissGuidesAsync();
+                    log.add("EXPRESS ROUTE SUCCESS: " + hit.name);
+                    return "Aberto na UniTV: " + hit.name;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean jumpDirectlyToSearch(String pkg, TraceLog log) throws InterruptedException {
+        ensureUnitvSessionAlive(pkg, log);
 
         // Salto direto via Root para VodSearchActivity (pula HomeActivity, popup mBtnCancel e mIvSearch!)
         if (!isAct(pkg, ACT_SEARCH)) {
@@ -435,33 +707,33 @@ public class UnitvAutoNavigator {
     // ---------------------------------------------------------------------------------------
 
     private static List<Card> parseCardsHybrid(List<UiNode> nodes) {
-        // 1. Tenta via rlBroader (caso venha no XML)
+        // 1. Tenta via rlBroader / broader / mPosterLayout (VodSearchActivity & MyRecordActivity!)
         List<Card> byBroader = new ArrayList<Card>();
         Card cur = null;
         for (UiNode n : nodes) {
             String id = n.shortId();
-            if ("rlBroader".equals(id)) {
+            if ("rlBroader".equals(id) || "broader".equals(id) || "mPosterLayout".equals(id)) {
                 if (cur != null && !cur.name.isEmpty()) byBroader.add(cur);
                 cur = new Card();
                 cur.x1 = n.x1; cur.y1 = n.y1; cur.x2 = n.x2; cur.y2 = n.y2;
             } else if (cur != null) {
-                if ("tvVideoName".equals(id) && cur.name.isEmpty()) cur.name = n.text.trim();
-                else if ("tvVideoState".equals(id) && cur.state.isEmpty()) cur.state = n.text.trim();
-                else if ("tvVideoScore".equals(id) && cur.score.isEmpty()) cur.score = n.text.trim();
+                if (("tvVideoName".equals(id) || "mVideoNameText".equals(id)) && cur.name.isEmpty()) cur.name = n.text.trim();
+                else if (("tvVideoState".equals(id) || "tvUpdateNum".equals(id)) && cur.state.isEmpty()) cur.state = n.text.trim();
+                else if (("tvVideoScore".equals(id) || "tvdDtailsSroce".equals(id)) && cur.score.isEmpty()) cur.score = n.text.trim();
             }
         }
         if (cur != null && !cur.name.isEmpty()) byBroader.add(cur);
         if (!byBroader.isEmpty()) return byBroader;
 
-        // 2. Modo Turbo --compressed: ancora geometrica por tvVideoName!
+        // 2. Modo Turbo --compressed: ancora geometrica por tvVideoName / mVideoNameText!
         List<UiNode> states = new ArrayList<UiNode>();
         List<UiNode> scores = new ArrayList<UiNode>();
         List<UiNode> names  = new ArrayList<UiNode>();
         for (UiNode n : nodes) {
             String id = n.shortId();
-            if ("tvVideoState".equals(id)) states.add(n);
-            else if ("tvVideoScore".equals(id)) scores.add(n);
-            else if ("tvVideoName".equals(id) && !n.text.trim().isEmpty()) names.add(n);
+            if ("tvVideoState".equals(id) || "tvUpdateNum".equals(id)) states.add(n);
+            else if ("tvVideoScore".equals(id) || "tvdDtailsSroce".equals(id)) scores.add(n);
+            else if (("tvVideoName".equals(id) || "mVideoNameText".equals(id)) && !n.text.trim().isEmpty()) names.add(n);
         }
 
         List<Card> cards = new ArrayList<Card>();
